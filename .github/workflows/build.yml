@@ -56,7 +56,11 @@ jobs:
           if ($env:GITHUB_REF_NAME -ne "v$version") { throw "The tag is not the version in the manifest, $version." }
           $notes = [regex]::Match((Get-Content CHANGELOG.md -Raw), "(?ms)^## $([regex]::Escape($version))\s*?\n(.*?)(?=^## |\z)").Groups[1].Value.Trim()
           if (-not $notes) { throw "CHANGELOG.md says nothing about $version." }
-          Set-Content notes.md $notes
+          $intro = "방송 중에 로그인·결제 페이지가 열리면 OBS의 캠과 마이크를 자동으로 막는 Windows 프로그램입니다.",
+              "아래 **Assets**에서 ``KeyShield-Setup-$version.exe``를 받아 실행하세요. 처음이라면 [시작하기](https://github.com/$env:GITHUB_REPOSITORY#시작하기)를 따라 하면 됩니다.",
+              "아직 코드 서명이 없어 Windows가 게시자를 알 수 없다고 경고할 수 있습니다.",
+              "## 바뀐 점", $notes
+          Set-Content notes.md ($intro -join "`n`n")
           "VERSION=$version" >> $env:GITHUB_ENV
       - name: Install Inno Setup
         shell: pwsh
