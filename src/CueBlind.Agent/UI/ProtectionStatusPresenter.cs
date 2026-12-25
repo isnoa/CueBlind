@@ -250,7 +250,7 @@ public static class ProtectionStatusPresenter
             ObsDetailCodes.PreviousSceneUnknown =>
                 "돌아갈 장면을 알 수 없습니다. OBS에서 직접 장면을 바꿔 주세요.",
             ObsDetailCodes.SourcesHidden =>
-                $"지금 장면에 {subject} 나오지 않습니다. {otherApps}",
+                $"지금 장면에 {subject} 나오지 않습니다.",
             ObsDetailCodes.SourcesExcluded =>
                 $"막을 {name}{(isScreen ? "은" : "는")} 방송에 나오지 않습니다. 'OBS 설정'에서 체크를 뺀 소스는 계속 보입니다.",
             ObsDetailCodes.SourcesNotBlocked =>
@@ -263,7 +263,7 @@ public static class ProtectionStatusPresenter
             ObsDetailCodes.SourcesLeftHidden =>
                 "CueBlind가 숨긴 기록이 없어 소스를 그대로 두었습니다. OBS 소스 목록에서 직접 표시해 주세요.",
             ObsDetailCodes.MicrophonesMuted =>
-                "OBS 마이크가 모두 음소거되어 말소리도 나가지 않습니다. 마이크를 직접 쓰는 다른 앱은 보호되지 않습니다.",
+                "OBS 마이크가 모두 음소거되어 말소리도 나가지 않습니다.",
             ObsDetailCodes.MicrophonesExcluded =>
                 "막을 소리는 모두 음소거했습니다. 'OBS 설정'에서 체크를 뺀 소리는 계속 나갑니다.",
             ObsDetailCodes.NoMicrophoneSelected =>
