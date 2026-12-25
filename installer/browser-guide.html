@@ -54,7 +54,7 @@
   .choices label:has(:checked) { border-color: #1f5fd6; background: #e8f0ff; box-shadow: inset 0 0 0 1px #1f5fd6; }
   .choices label:has(:focus-visible) { outline: 3px solid #8db4ff; outline-offset: 2px; }
   .choices input { margin: 0; accent-color: #1f5fd6; }
-  .found { color: #1a7f37; font-size: 13px; }
+  .choose h2 { margin: 16px 0 8px; font-size: 14px; color: #57606a; }
   .link { display: inline-block; padding: 9px 16px; border-radius: 6px; background: #1f5fd6; color: #fff; text-decoration: none; }
   .link:hover { background: #184eb3; }
   [hidden] { display: none !important; }
@@ -72,7 +72,7 @@
   <fieldset class="choose">
     <legend>어떤 브라우저를 쓰세요?</legend>
     <p id="hint">방송할 때 로그인하거나 결제하는 브라우저를 고르세요. 여러 개를 쓴다면 하나씩 차례로 연결하면 됩니다.</p>
-    <div class="choices" id="choices"></div>
+    <div id="choices"></div>
   </fieldset>
 
   <p class="key" id="untested" style="margin-top:16px" hidden><span data-t="name">Chrome</span>에서는 아직 직접 시험하지 못했습니다. 아래 이름이나 위치가 실제 화면과 조금 다를 수 있습니다.</p>
@@ -280,17 +280,24 @@
     }
   }
 
-  // What is installed comes first.
-  for (const id of [...new Set([...installed, ...Object.keys(browsers)])]) {
-    const label = document.createElement("label");
-    const input = Object.assign(document.createElement("input"), { type: "radio", name: "browser", value: id, checked: id === suggested });
-    input.addEventListener("change", () => show(id));
-    label.append(input, browsers[id].name);
-    if (installed.includes(id)) {
-      label.append(Object.assign(document.createElement("span"), { className: "found", textContent: "설치됨" }));
+  // A mark such as "installed" next to a name would read as if the extension were installed there.
+  function addChoices(title, ids) {
+    const group = Object.assign(document.createElement("div"), { className: "choices" });
+    for (const id of ids) {
+      const label = document.createElement("label");
+      const input = Object.assign(document.createElement("input"), { type: "radio", name: "browser", value: id, checked: id === suggested });
+      input.addEventListener("change", () => show(id));
+      label.append(input, browsers[id].name);
+      group.append(label);
     }
-    document.getElementById("choices").append(label);
+    const heading = Object.assign(document.createElement("h2"), { textContent: title, hidden: title === "" });
+    document.getElementById("choices").append(heading, group);
   }
+  const others = Object.keys(browsers).filter((id) => !installed.includes(id));
+  if (installed.length > 0) {
+    addChoices("이 PC에서 찾은 브라우저", installed);
+  }
+  addChoices(installed.length > 0 ? "다른 브라우저" : "", others);
   if (suggested === null) {
     document.getElementById("hint").textContent = "이 PC의 브라우저를 찾지 못했습니다. 쓰는 브라우저를 직접 골라 주세요. 목록에 없으면 '그 밖의 브라우저'를 고르세요.";
   }
