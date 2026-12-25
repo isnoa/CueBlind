@@ -4,7 +4,9 @@
 
 // The version of this code, the same as in manifest.json. When the files were replaced while Chrome was closed, Chrome
 // shows the new manifest but goes on with the old code, so chrome.runtime.getManifest() cannot tell the difference.
-const CODE_VERSION = "0.12.0";
+const CODE_VERSION = "0.13.0";
+// Raise it when this code needs a newer CueBlind. CueBlind then tells the user, and offers an update once there is one.
+const MIN_PROGRAM_VERSION = "0.12.0";
 const NATIVE_HOST_NAME = "com.cueblind.native_host";
 // The version of the messages, not of CueBlind. What both sides may add later goes into the object "optional", and
 // the receiver ignores the entries that it does not know. Everything else stays strict.
@@ -21,6 +23,9 @@ const NEXT_STEP_MS = 500;
 // An update of CueBlind ends the host first and is finished within this many checks.
 const UPDATE_CHECK_MS = 3000;
 const UPDATE_CHECKS = 20;
+// The setup of CueBlind ends the host and needs some seconds before a new one can start.
+const ANNOUNCE_AGAIN_MS = 8000;
+const ANNOUNCE_TRIES = 3;
 
 // chrome-extension://<ID>/ or, with an ID that Firefox makes up for each profile, moz-extension://<UUID>/
 const EXTENSION_ORIGIN = chrome.runtime.getURL("");
@@ -64,6 +69,10 @@ let reportingPages = false;
 let repeatTimer = null;
 let failedReports = 0;
 let updateTimer = null;
+let announceTimer = null;
+let announceTries = 0;
+// Whether the user turned on automatic protection; unknown until the browser answers.
+let pageAccess = null;
 let responseReceivedAt = null;
 let currentState = { connection: "disconnected", response: null, error: null, notice: null, diagnostic: null };
 
@@ -451,6 +460,23 @@ function handleNativeDisconnect(port) {
   setDiagnostic("native_host_disconnected");
   setState("disconnected", null, "native_host_unavailable");
   watchForUpdate(UPDATE_CHECKS);
+  if (pageAccess && announceTries < ANNOUNCE_TRIES) {
+    announceTries += 1;
+    clearTimeout(announceTimer);
+    announceTimer = setTimeout(announce, ANNOUNCE_AGAIN_MS);
+  }
+}
+
+/** Tells CueBlind that and in which version the extension runs here. The host is then also ready for the first page. */
+async function announce() {
+  const { ok } = await sendNativeRequest({
+    schemaVersion: SCHEMA_VERSION,
+    type: "protection.query",
+    requestId: createRequestId(),
+  });
+  if (ok) {
+    announceTries = 0;
+  }
 }
 
 /**
@@ -515,7 +541,14 @@ function sendNativeRequest(message, isAutomatic = message.type === "protection.q
     setDiagnostic("native_request_invalid");
     return Promise.resolve({ ok: false, error: "invalid_outbound_message" });
   }
-  message = { ...message, optional: { extensionVersion: CODE_VERSION } };
+  message = {
+    ...message,
+    optional: {
+      extensionVersion: CODE_VERSION,
+      minProgramVersion: MIN_PROGRAM_VERSION,
+      ...(pageAccess === null ? {} : { pageAccess }),
+    },
+  };
   let serialized;
   try {
     serialized = JSON.stringify(message);
@@ -810,7 +843,12 @@ function syncPageWatch() {
       if ((await chrome.scripting.getRegisteredContentScripts(filter)).length > 0) {
         await chrome.scripting.unregisterContentScripts(filter);
       }
-      if (await chrome.permissions.contains(SITE_ACCESS)) {
+      const hadAccess = pageAccess;
+      pageAccess = await chrome.permissions.contains(SITE_ACCESS);
+      if (!pageAccess && hadAccess) {
+        announce();
+      }
+      if (pageAccess) {
         await chrome.scripting.registerContentScripts([{
           id: PAGE_WATCH_ID,
           js: PAGE_WATCH_FILES,
@@ -820,7 +858,7 @@ function syncPageWatch() {
           runAt: "document_start",
         }]);
         // Starting the host takes longer than everything after it, so it is ready before the first login page.
-        ensureNativePort();
+        announce();
         watchOpenTabs();
       }
     } catch {
@@ -844,9 +882,18 @@ async function watchOpenTabs() {
   }
 }
 
+chrome.permissions.contains(SITE_ACCESS).then((granted) => { pageAccess ??= granted; }, () => {
+  // Told once it is known.
+});
 // Chrome may have stopped this worker before the update was finished.
 watchForUpdate(1);
-chrome.runtime.onInstalled.addListener(syncPageWatch);
+chrome.runtime.onInstalled.addListener(async () => {
+  await syncPageWatch();
+  if (!pageAccess) {
+    // CueBlind shows that the extension is there, and that automatic protection still has to be turned on.
+    await announce();
+  }
+});
 chrome.runtime.onStartup.addListener(syncPageWatch);
 chrome.permissions.onAdded.addListener(syncPageWatch);
 chrome.permissions.onRemoved.addListener(syncPageWatch);

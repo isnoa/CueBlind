@@ -84,26 +84,34 @@ public static class HostProtocolLoop
                 "The dispatch timeout must be positive and must not exceed the dispatch budget.");
         }
 
-        var openPages = new HashSet<string>(StringComparer.Ordinal);
+        var openPages = new OpenPages();
         HostLoopExit exit = await RunLoopAsync(input, output, dispatcher, options, openPages, cancellationToken);
-        await Task.WhenAll(openPages.Select(origin => DispatchAsync(
+        await Task.WhenAll(openPages.Origins.Select(origin => DispatchAsync(
             SensitiveContextDetectedMessage.Create(
                 Guid.NewGuid().ToString("N"),
                 new SensitiveContextSignals(false, false, false),
-                origin.Length == 0 ? null : origin),
+                origin.Length == 0 ? null : origin) with { Extension = openPages.Extension },
             dispatcher,
             options.DispatchTimeout,
             cancellationToken)));
         return exit;
     }
 
-    /// <param name="openPages">Receives the origins that the Extension reported as open and not as left.</param>
+    /// <summary>What the Extension reported as open and not as left, and what it told about itself.</summary>
+    private sealed class OpenPages
+    {
+        public HashSet<string> Origins { get; } = new(StringComparer.Ordinal);
+
+        public ExtensionInfo? Extension { get; set; }
+    }
+
+    /// <param name="openPages">Is filled in.</param>
     private static async Task<HostLoopExit> RunLoopAsync(
         Stream input,
         Stream output,
         IMessageDispatcher dispatcher,
         HostProtocolLoopOptions options,
-        HashSet<string> openPages,
+        OpenPages openPages,
         CancellationToken cancellationToken)
     {
         while (true)
@@ -134,12 +142,13 @@ public static class HostProtocolLoop
             if (validRequest is SensitiveContextDetectedMessage detected)
             {
                 _ = detected.Confidence == DetectionConfidence.None
-                    ? openPages.Remove(detected.Origin ?? "")
-                    : openPages.Add(detected.Origin ?? "");
+                    ? openPages.Origins.Remove(detected.Origin ?? "")
+                    : openPages.Origins.Add(detected.Origin ?? "");
             }
 
             if (validRequest is not null)
             {
+                openPages.Extension = validRequest.Extension;
                 response = await DispatchAsync(validRequest, dispatcher, options.DispatchTimeout, cancellationToken);
             }
 

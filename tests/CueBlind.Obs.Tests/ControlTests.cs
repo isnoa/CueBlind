@@ -8,6 +8,7 @@ using CueBlind.Agent.Providers;
 using CueBlind.Agent.Services;
 using CueBlind.Agent.Settings;
 using CueBlind.Agent.UI;
+using CueBlind.Contracts.Ipc;
 using CueBlind.Contracts.Policy;
 using CueBlind.Contracts.Protection;
 using Microsoft.Extensions.DependencyInjection;
@@ -34,6 +35,8 @@ internal static class ControlTests
         yield return (nameof(Automatic_EndsWhileAGameHidesChrome), Automatic_EndsWhileAGameHidesChrome);
         yield return (nameof(BrowserCover_NeedsAWindowThatHidesAll), BrowserCover_NeedsAWindowThatHidesAll);
         yield return (nameof(Browsers_AreFoundAndSuggested), Browsers_AreFoundAndSuggested);
+        yield return (nameof(BrowserConnections_RememberWhatTheExtensionTold), BrowserConnections_RememberWhatTheExtensionTold);
+        yield return (nameof(BrowserRows_NameTheOneThingLeftToDo), BrowserRows_NameTheOneThingLeftToDo);
         yield return (nameof(Automatic_EndsWhenTheReportsStop), Automatic_EndsWhenTheReportsStop);
         yield return (nameof(Automatic_IsRememberedAfterARestart), Automatic_IsRememberedAfterARestart);
         yield return (nameof(Automatic_ReleaseWaitsForObs), Automatic_ReleaseWaitsForObs);
@@ -424,20 +427,154 @@ internal static class ControlTests
         Check(false, "Firefox next to the game, Chrome behind it", Chrome(new Rect(2000, 100, 900, 700)), Game(one), Chrome(small));
 
         // Firefox counts only when its extension has started the host.
-        (uint, uint, string)[] processes =
+        RunningProcess[] processes =
         [
-            (10, 1, "firefox.exe"), (11, 10, "firefox.exe"), (12, 1, "firefox.exe"), (20, 1, "chrome.exe"),
-            (30, 20, "CueBlind.NativeHost.exe"), (31, 12, "cueblind.nativehost.exe"),
+            new(10, 1, "firefox.exe"), new(11, 10, "firefox.exe"), new(12, 1, "firefox.exe"), new(20, 1, "chrome.exe"),
+            new(30, 20, "CueBlind.NativeHost.exe"), new(31, 12, "cueblind.nativehost.exe"),
         ];
         AssertTrue(!BrowserCover.HasStartedNativeHost(processes, 10), "Firefox is open without the extension");
         AssertTrue(BrowserCover.HasStartedNativeHost(processes, 12), "another Firefox with it");
         AssertTrue(BrowserCover.HasStartedNativeHost([], 10), "in doubt it may show a page");
         AssertTrue(
-            BrowserCover.HasStartedNativeHost([.. processes, (40, 1, "whale.exe"), (41, 40, "cmd.exe"), (42, 41, "CueBlind.NativeHost.exe")], 40),
+            BrowserCover.HasStartedNativeHost([.. processes, new(40, 1, "whale.exe"), new(41, 40, "cmd.exe"), new(42, 41, "CueBlind.NativeHost.exe")], 40),
             "older Chromium starts it through a command prompt");
 
         BrowserCover.IsBrowserCovered(); // Works with the windows of this computer.
         return Task.CompletedTask;
+    }
+
+    private sealed class ManualTime : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(new DateTime(2026, 12, 26, 12, 0, 0, DateTimeKind.Local));
+
+        public override DateTimeOffset GetUtcNow() => Now.ToUniversalTime();
+    }
+
+    private static Task BrowserConnections_RememberWhatTheExtensionTold()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "CueBlind-Browsers", Guid.NewGuid().ToString("N"));
+        string path = Path.Combine(folder, "browsers.json");
+        SupportedBrowser Get(string id) => InstalledBrowsers.All.Single(browser => browser.Id == id);
+        SupportedBrowser[] installed = [Get("edge"), Get("chrome")];
+        RunningProcess[] running =
+        [
+            new(10, 1, "firefox.exe"), new(11, 10, "CueBlind.NativeHost.exe"),
+            new(20, 1, "msedge.exe"), new(21, 20, "CueBlind.NativeHost.exe"),
+            new(30, 1, "node.exe"), new(31, 30, "CueBlind.NativeHost.exe"),
+        ];
+        RunningProcess[] now = running;
+        var time = new ManualTime();
+        BrowserConnections Create(string minimum = "0.11.2") =>
+            new(path, new ObsVideoProviderTests.NullLogger(), new Version(0, 13, 0), minimum, () => now, time);
+        string Show(BrowserConnections connections) => string.Join(", ", connections.GetLinks(installed)
+            .Select(link => $"{link.Browser.Id} {link.State} {link.Version} {link.PageAccess}".TrimEnd()));
+        try
+        {
+            BrowserConnections connections = Create();
+            int changed = 0;
+            connections.Changed += () => changed++;
+            AssertEqual("edge Connected, chrome Never, firefox Connected", Show(connections), "a host runs, but nothing was told yet");
+
+            connections.Report(11, new ExtensionInfo("0.13.0", "0.12.0", true));
+            connections.Report(21, null);
+            connections.Report(31, new ExtensionInfo("0.13.0"));
+            connections.Report(99, new ExtensionInfo("0.13.0"));
+            AssertEqual("edge Connected, chrome Never, firefox Connected 0.13.0 True", Show(connections), "other programs are left out");
+            AssertEqual(2, changed, "one for each browser");
+
+            // The popup asks again and again.
+            DateTime written = File.GetLastWriteTimeUtc(path);
+            connections.Report(11, new ExtensionInfo("0.13.0", "0.12.0", true));
+            connections.Report(11, new ExtensionInfo("0.13.0", "0.12.0"));
+            AssertEqual((2, written), (changed, File.GetLastWriteTimeUtc(path)), "nothing new");
+            connections.Report(11, new ExtensionInfo("0.13.0", "0.12.0", false));
+            AssertEqual((3, true), (changed, Show(connections).EndsWith("False", StringComparison.Ordinal)), "automatic protection was turned off");
+
+            // Closed, and CueBlind was started again.
+            now = [];
+            AssertEqual("edge NotNow, chrome Never, firefox NotNow 0.13.0 False", Show(Create()), "remembered");
+            AssertEqual(time.Now, Create().GetLinks(installed)[0].LastSeen!.Value.ToLocalTime(), "when");
+            string content = File.ReadAllText(path);
+            AssertTrue(!content.Contains("http", StringComparison.Ordinal), "never a page");
+
+            now = running;
+            AssertEqual(
+                "edge ExtensionOutdated, chrome Never, firefox Connected 0.13.0 False",
+                Show(Create("0.12.0")),
+                "silent, so 0.11.2 or older");
+            connections.Report(11, new ExtensionInfo("0.14.0", "0.14.0", true));
+            BrowserLink link = Create().GetLinks(installed)[2];
+            AssertEqual((BrowserLinkState.ProgramOutdated, new Version(0, 14, 0)), (link.State, link.NeededProgram!), "needs a newer program");
+
+            foreach (string broken in new[] { "", "[]", "{", "{\"firefox\":null}", "{\"other\":{}}", "{\"firefox\":{\"Extension\":\"x\",\"Seen\":\"2026-12-26T00:00:00Z\"}}" })
+            {
+                File.WriteAllText(path, broken);
+                AssertEqual("edge Connected, chrome Never, firefox Connected", Show(Create()), broken);
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static Task BrowserRows_NameTheOneThingLeftToDo()
+    {
+        var browser = new SupportedBrowser("firefox", "Firefox", "firefox.exe");
+        DateTime now = new(2026, 12, 26, 12, 0, 0, DateTimeKind.Local);
+        var updates = new UpdateStatus(UpdateStage.UpToDate);
+        BrowserRow Describe(BrowserLink link, UpdateStatus? update = null) => BrowserViewModel.Describe(link, update ?? updates, now);
+        BrowserLink Link(BrowserLinkState state, string? version = "0.13.0", int daysAgo = 0, bool? access = true, Version? needed = null) =>
+            new(browser, state, version, new DateTimeOffset(now.AddDays(-daysAgo)), access, needed);
+
+        BrowserRow connected = Describe(Link(BrowserLinkState.Connected));
+        AssertEqual(("연결됨", "확장 0.13.0", OverlayTone.Protected, (string?)null), (connected.State, connected.Note, connected.Tone, connected.ButtonText), "nothing left to do");
+        BrowserRow off = Describe(Link(BrowserLinkState.Connected, access: false));
+        AssertTrue(off.Tone == OverlayTone.Warning && off.Note!.Contains("자동 보호가 꺼져"), "connected alone protects nothing");
+        AssertEqual("확장 0.11.2 이하", Describe(Link(BrowserLinkState.Connected, version: null, access: null)).Note, "does not tell its version");
+        AssertEqual(null, Describe(new BrowserLink(browser, BrowserLinkState.Connected)).Note, "not heard of yet");
+
+        foreach ((int days, string expected) in new[]
+        {
+            (0, "마지막 확인: 오늘 0.13.0"), (1, "마지막 확인: 어제 0.13.0"),
+            (6, "마지막 확인: 12월 20일 0.13.0"), (400, "마지막 확인: 2025년 11월 21일 0.13.0"),
+        })
+        {
+            BrowserRow closed = Describe(Link(BrowserLinkState.NotNow, daysAgo: days));
+            AssertEqual(("지금은 연결 안 됨", expected, OverlayTone.Neutral, (string?)null), (closed.State, closed.Note, closed.Tone, closed.ButtonText), "closed browser");
+        }
+
+        AssertEqual((BrowserAction.Connect, "연결하기"), Do(Describe(new BrowserLink(browser, BrowserLinkState.Never))), "never connected");
+        AssertEqual((BrowserAction.ShowExtensionUpdate, "업데이트 방법 보기"), Do(Describe(Link(BrowserLinkState.ExtensionOutdated))), "old extension");
+
+        // Sent to an update only when GitHub has one that is new enough.
+        BrowserLink old = Link(BrowserLinkState.ProgramOutdated, "0.15.0", needed: new Version(0, 14, 0));
+        AvailableUpdate Release(int minor) => new(new Version(0, minor, 0), new Uri("https://github.com/"), "", 1);
+        foreach ((UpdateStatus status, BrowserAction action, bool canAct, string note) in new[]
+        {
+            (new UpdateStatus(UpdateStage.Available, Release(14)), BrowserAction.InstallProgramUpdate, true, "새 버전(0.14.0)이 나와 있습니다"),
+            (new UpdateStatus(UpdateStage.Blocked, Release(15)), BrowserAction.InstallProgramUpdate, true, "새 버전(0.15.0)이 나와 있습니다"),
+            (new UpdateStatus(UpdateStage.Downloading, Release(14)), BrowserAction.InstallProgramUpdate, false, "새 버전(0.14.0)이 나와 있습니다"),
+            (new UpdateStatus(UpdateStage.Available, Release(13)), BrowserAction.CheckForProgramUpdate, true, "아직 그 버전이 나오지 않았습니다"),
+            (new UpdateStatus(UpdateStage.UpToDate), BrowserAction.CheckForProgramUpdate, true, "아직 그 버전이 나오지 않았습니다"),
+            (new UpdateStatus(UpdateStage.CheckFailed), BrowserAction.CheckForProgramUpdate, true, "확인하지 못했습니다"),
+            (new UpdateStatus(UpdateStage.Checking), BrowserAction.CheckForProgramUpdate, false, "확인하는 중"),
+            (new UpdateStatus(UpdateStage.NotChecked), BrowserAction.CheckForProgramUpdate, true, "0.14.0 이상이 필요합니다."),
+        })
+        {
+            BrowserRow row = Describe(old, status);
+            AssertEqual((action, action == BrowserAction.InstallProgramUpdate ? "CueBlind 업데이트" : "새 버전 확인"), Do(row), status.ToString());
+            AssertTrue(row.CanAct == canAct && row.Note!.Contains(note), $"{status}: {row.Note}");
+        }
+
+        AssertEqual("Firefox: CueBlind 업데이트 필요", BrowserViewModel.Summarize([Link(BrowserLinkState.Connected), old]), "a problem first");
+        AssertEqual("연결한 브라우저: Firefox", BrowserViewModel.Summarize([Link(BrowserLinkState.NotNow)]), "connected before");
+        AssertTrue(BrowserViewModel.Summarize([]).Contains("연결해 주세요"), "none");
+        return Task.CompletedTask;
+
+        static (BrowserAction, string?) Do(BrowserRow row) => (row.Action, row.ButtonText);
     }
 
     private static Task Browsers_AreFoundAndSuggested()
@@ -461,9 +598,13 @@ internal static class ControlTests
         var found = InstalledBrowsers.Find(commands, $"\"{Firefox}\"", _ => true);
         AssertEqual(
             "file:///C:/Program%20Files/CueBlind/browser-guide.html#browser=firefox&installed=firefox,edge,whale",
-            InstalledBrowsers.GetGuideAddress(@"C:\Program Files\CueBlind\browser-guide.html", found),
+            InstalledBrowsers.GetGuideAddress(@"C:\Program Files\CueBlind\browser-guide.html", found, "firefox"),
             "the guide opens with the suggestion");
-        AssertEqual("file:///C:/a/browser-guide.html", InstalledBrowsers.GetGuideAddress(@"C:\a\browser-guide.html", []), "nothing found");
+        AssertEqual("file:///C:/a/browser-guide.html", InstalledBrowsers.GetGuideAddress(@"C:\a\browser-guide.html", [], null), "nothing found");
+        AssertEqual(
+            "file:///C:/a/browser-guide.html#browser=opera&part=more",
+            InstalledBrowsers.GetGuideAddress(@"C:\a\browser-guide.html", [], "opera", GuidePart.More),
+            "connecting again");
 
         InstalledBrowsers.Find(); // Works with the browsers of this computer.
         return Task.CompletedTask;

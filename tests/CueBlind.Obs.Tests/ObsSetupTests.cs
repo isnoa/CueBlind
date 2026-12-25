@@ -380,6 +380,15 @@ internal static class ObsSetupTests
                 }
 
                 control.Close();
+                AssertTrue(((Button)main.FindName("BrowserButton")).IsEnabled, "browser button enabled");
+                BrowserWindow browsers = host.Services.GetRequiredService<Func<BrowserWindow>>()();
+                browsers.Left = -9000;
+                browsers.ShowActivated = false;
+                browsers.Show();
+                browsers.UpdateLayout();
+                var list = (ItemsControl)browsers.FindName("List");
+                AssertEqual(((BrowserViewModel)browsers.DataContext).Rows.Count, list.Items.Count, "browsers bound");
+                browsers.Close();
                 main.Close();
                 done.SetResult();
             }

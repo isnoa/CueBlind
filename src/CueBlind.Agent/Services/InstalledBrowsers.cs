@@ -10,6 +10,16 @@ namespace CueBlind.Agent.Services;
 /// <param name="Name">What the user calls it.</param>
 public sealed record SupportedBrowser(string Id, string Name, string Program);
 
+/// <summary>What the guide shows first.</summary>
+public enum GuidePart
+{
+    Connect,
+    Update,
+
+    /// <summary>Connecting again and other ways.</summary>
+    More,
+}
+
 /// <summary>
 /// Finds the browsers of this computer that can use the extension, and opens the guide for connecting one. Only the
 /// names of installed programs are read, and nothing is stored or sent.
@@ -84,14 +94,25 @@ public static class InstalledBrowsers
         ];
     }
 
-    /// <summary>The guide with the suggested browser chosen. The user can choose another one in it.</summary>
-    public static string GetGuideAddress(string guide, IReadOnlyList<(SupportedBrowser Browser, string Path)> found) =>
-        new Uri(guide).AbsoluteUri + (found.Count == 0
-            ? ""
-            : $"#browser={found[0].Browser.Id}&installed={string.Join(',', found.Select(item => item.Browser.Id))}");
+    /// <summary>The guide with one browser chosen. The user can choose another one in it.</summary>
+    public static string GetGuideAddress(
+        string guide,
+        IReadOnlyList<(SupportedBrowser Browser, string Path)> found,
+        string? browser,
+        GuidePart part = GuidePart.Connect)
+    {
+        string[] parts =
+        [
+            .. browser is null ? Array.Empty<string>() : [$"browser={browser}"],
+            .. found.Count == 0 ? Array.Empty<string>() : [$"installed={string.Join(',', found.Select(item => item.Browser.Id))}"],
+            .. part == GuidePart.Connect ? Array.Empty<string>() : [$"part={part.ToString().ToLowerInvariant()}"],
+        ];
+        return new Uri(guide).AbsoluteUri + (parts.Length == 0 ? "" : "#" + string.Join('&', parts));
+    }
 
     /// <summary>Opens the guide in the browser that is connected with it. Returns false when that is not possible.</summary>
-    public static bool OpenGuide()
+    /// <param name="browser">Null for the suggested one.</param>
+    public static bool OpenGuide(string? browser = null, GuidePart part = GuidePart.Connect)
     {
         string guide = Path.Combine(AppContext.BaseDirectory, GuideFile);
         if (!File.Exists(guide))
@@ -102,8 +123,10 @@ public static class InstalledBrowsers
         IReadOnlyList<(SupportedBrowser Browser, string Path)> found = Find();
         if (found.Count > 0)
         {
-            var start = new ProcessStartInfo(found[0].Path) { UseShellExecute = false };
-            start.ArgumentList.Add(GetGuideAddress(guide, found));
+            (SupportedBrowser Browser, string Path) target =
+                found.FirstOrDefault(item => item.Browser.Id == browser, found[0]);
+            var start = new ProcessStartInfo(target.Path) { UseShellExecute = false };
+            start.ArgumentList.Add(GetGuideAddress(guide, found, browser ?? target.Browser.Id, part));
             if (TryStart(start))
             {
                 return true;

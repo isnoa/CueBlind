@@ -68,9 +68,9 @@
                 Content="단축키·자동 보호"
                 Tag="{Binding ControlText}" />
 
-        <Button x:Name="BrowserGuideButton"
+        <Button x:Name="BrowserButton"
                 Style="{StaticResource Row}"
-                Click="OnOpenBrowserGuide"
+                Click="OnOpenBrowsers"
                 Content="브라우저 연결"
                 Tag="{Binding BrowserText}" />
 

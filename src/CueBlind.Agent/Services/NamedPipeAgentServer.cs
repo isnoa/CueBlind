@@ -96,6 +96,9 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
     /// <summary>Only tests change it.</summary>
     public string MinExtensionVersion { get; init; } = ProtocolConstants.MinExtensionVersion;
 
+    /// <summary>Learns from every request which browser the extension runs in.</summary>
+    public BrowserConnections? Browsers { get; init; }
+
     public static string ResolveCurrentPipeName()
     {
         SecurityIdentifier sid = GetCurrentUserSid();
@@ -504,6 +507,7 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
         try
         {
             bool clientVerified = false;
+            uint clientProcessId = 0;
             while (!cancellationToken.IsCancellationRequested)
             {
                 byte[]? payload;
@@ -536,7 +540,7 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
 
                 if (!clientVerified)
                 {
-                    if (!IsClientCurrentUser(pipe))
+                    if (!IsClientCurrentUser(pipe, out clientProcessId))
                     {
                         _logger.Warning(SafeLogEvents.PipeClientRejected);
                         return;
@@ -554,6 +558,7 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
                 }
                 else
                 {
+                    Browsers?.Report(clientProcessId, parseResult.Message!.Extension);
                     try
                     {
                         response = await HandleMessageAsync(parseResult.Message!, cancellationToken).ConfigureAwait(false);
@@ -686,7 +691,7 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
                 || ObsDetailCodes.Split(detail).Channel is not { } channel
                 || !off.Contains(channel))
             .Concat(off.Select(ProtectionProviderDetailCodes.DisabledByUser))
-            .Concat(ExtensionCompatibility.IsOutdated(request.ExtensionVersion, MinExtensionVersion)
+            .Concat(ExtensionCompatibility.IsOutdated(request.Extension?.Version, MinExtensionVersion)
                 ? [ExtensionCompatibility.UpdateRequired]
                 : [])
             .Distinct(StringComparer.Ordinal);
@@ -695,8 +700,9 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
             ProtectionStatus.Create(status.Camera, status.Screen, status.Audio, details));
     }
 
-    private bool IsClientCurrentUser(NamedPipeServerStream pipe)
+    private bool IsClientCurrentUser(NamedPipeServerStream pipe, out uint clientProcessId)
     {
+        clientProcessId = 0;
         try
         {
             string? userName = pipe.GetImpersonationUserName();
@@ -712,7 +718,7 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
                 return false;
             }
 
-            if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint clientProcessId)
+            if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out clientProcessId)
                 || clientProcessId == 0
                 || clientProcessId > int.MaxValue)
             {

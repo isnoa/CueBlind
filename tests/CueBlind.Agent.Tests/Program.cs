@@ -1049,10 +1049,10 @@ internal static class Program
             })
             {
                 // An answer, not an error: what it reports still counts.
-                var status = (ProtectionStatusMessage)await SendAndReceiveAsync(client, request with { ExtensionVersion = version });
+                var status = (ProtectionStatusMessage)await SendAndReceiveAsync(client, request with { Extension = version is null ? null : new ExtensionInfo(version) });
                 AssertEqual(request.RequestId, status.RequestId, "answered");
                 AssertEqual(isOutdated, status.Details.Contains(ExtensionCompatibility.UpdateRequired), $"{version} for {minimum}");
-                AssertEqual(null, status.ExtensionVersion, "extensions up to 0.11.2 refuse unknown fields");
+                AssertEqual(null, status.Extension, "extensions up to 0.11.2 refuse unknown fields");
             }
         }
     }

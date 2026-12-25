@@ -443,7 +443,7 @@ internal static class Program
         }
 
         AssertEqual(0, result.ExitCode, "Node behavior harness passed");
-        AssertTrue(result.StandardOutput.Contains("41 passed, 0 failed", StringComparison.Ordinal), "all browser behavior cases passed");
+        AssertTrue(result.StandardOutput.Contains("42 passed, 0 failed", StringComparison.Ordinal), "all browser behavior cases passed");
     }
 
     private static async Task NativeHostProcess_RejectsWrongOriginAndKeepsStdoutProtocolOnly()

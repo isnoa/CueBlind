@@ -880,7 +880,7 @@ internal static class ObsVideoProviderTests
         }
     }
 
-    private sealed class NullLogger : ISafeAgentLogger
+    internal sealed class NullLogger : ISafeAgentLogger
     {
         public void Info(string eventCode)
         {

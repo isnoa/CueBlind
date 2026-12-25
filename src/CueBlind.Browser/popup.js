@@ -46,7 +46,7 @@ const ERROR_LABELS = Object.freeze({
   inspection_unavailable: "페이지 검사를 사용할 수 없습니다.",
   extension_unavailable: "확장 서비스에 연결할 수 없습니다.",
   extension_outdated: UPDATE_WAITING,
-  program_outdated: "CueBlind 프로그램이 이 확장 프로그램보다 오래되었습니다. CueBlind 창에서 업데이트해 주세요.",
+  program_outdated: "CueBlind 프로그램이 이 확장 프로그램보다 오래되었습니다. CueBlind 창에서 새 버전이 나왔는지 확인해 주세요.",
 });
 
 const PROTOCOL_ERROR_LABELS = Object.freeze({

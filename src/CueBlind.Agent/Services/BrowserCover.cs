@@ -29,13 +29,11 @@ public static class BrowserCover
     private const int ExtendedFrameBounds = 9;
     private const int Cloaked = 14;
     private const uint QueryLimitedInformation = 0x1000;
-    private const uint SnapshotProcesses = 2;
     private const int ProcessCheckInterval = 500;
-    private const string NativeHost = "CueBlind.NativeHost.exe";
     private static readonly IntPtr PerMonitorAware = new(-4);
     private static readonly Lock Sync = new();
     private static long _processesReadAt = long.MinValue;
-    private static IReadOnlyCollection<(uint Id, uint ParentId, string Name)> _processes = [];
+    private static IReadOnlyCollection<RunningProcess> _processes = [];
 
     private delegate bool WindowCallback(IntPtr window, IntPtr data);
 
@@ -150,7 +148,7 @@ public static class BrowserCover
             long now = Environment.TickCount64;
             if (_processesReadAt == long.MinValue || now - _processesReadAt >= ProcessCheckInterval)
             {
-                _processes = GetProcesses();
+                _processes = BrowserProcesses.GetAll();
                 _processesReadAt = now;
             }
 
@@ -158,43 +156,10 @@ public static class BrowserCover
         }
     }
 
-    public static bool HasStartedNativeHost(
-        IReadOnlyCollection<(uint Id, uint ParentId, string Name)> processes,
-        uint browserId)
+    public static bool HasStartedNativeHost(IReadOnlyCollection<RunningProcess> processes, uint browserId)
     {
         // Nothing is known, so the window may show a login page.
-        return processes.Count == 0 || processes.Any(host =>
-            host.Name.Equals(NativeHost, StringComparison.OrdinalIgnoreCase)
-            && (host.ParentId == browserId
-                // Older Chromium starts the host through a command prompt.
-                || processes.Any(shell => shell.Id == host.ParentId
-                    && shell.ParentId == browserId
-                    && shell.Name.Equals("cmd.exe", StringComparison.OrdinalIgnoreCase))));
-    }
-
-    private static List<(uint Id, uint ParentId, string Name)> GetProcesses()
-    {
-        var processes = new List<(uint, uint, string)>();
-        IntPtr snapshot = CreateToolhelp32Snapshot(SnapshotProcesses, 0);
-        if (snapshot == new IntPtr(-1))
-        {
-            return processes;
-        }
-
-        try
-        {
-            var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf<ProcessEntry>() };
-            for (bool found = Process32First(snapshot, ref entry); found; found = Process32Next(snapshot, ref entry))
-            {
-                processes.Add((entry.ProcessId, entry.ParentProcessId, entry.ExeFile));
-            }
-        }
-        finally
-        {
-            CloseHandle(snapshot);
-        }
-
-        return processes;
+        return processes.Count == 0 || BrowserProcesses.FindConnected(processes).Any(browser => browser.Id == browserId);
     }
 
     private static bool IsChrome(IntPtr window, StringBuilder text)
@@ -226,23 +191,6 @@ public static class BrowserCover
         public int Top;
         public int Right;
         public int Bottom;
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct ProcessEntry
-    {
-        public uint Size;
-        public uint Usage;
-        public uint ProcessId;
-        public IntPtr DefaultHeapId;
-        public uint ModuleId;
-        public uint Threads;
-        public uint ParentProcessId;
-        public int BasePriority;
-        public uint Flags;
-
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
-        public string ExeFile;
     }
 
     [DllImport("user32.dll")]
@@ -284,17 +232,6 @@ public static class BrowserCover
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);
-
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint processId);
-
-    [DllImport("kernel32.dll", EntryPoint = "Process32FirstW", CharSet = CharSet.Unicode)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool Process32First(IntPtr snapshot, ref ProcessEntry entry);
-
-    [DllImport("kernel32.dll", EntryPoint = "Process32NextW", CharSet = CharSet.Unicode)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool Process32Next(IntPtr snapshot, ref ProcessEntry entry);
 
     [DllImport("kernel32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

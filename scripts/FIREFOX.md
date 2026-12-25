@@ -6,7 +6,7 @@ Chrome과 같은 코드를 씁니다. 다른 것은 `manifest.json`뿐이고, `b
 
 ## 내 PC에서 임시로 써 보기
 
-1. CueBlind 0.12.0 이상을 설치합니다. 그 전 버전은 Firefox의 연결을 거부합니다. 직접 만들려면 `.\scripts\build-installer.ps1`을 실행합니다.
+1. 확장과 버전이 같거나 더 새로운 CueBlind를 설치합니다. 0.11.2까지는 Firefox의 연결을 거부합니다. 직접 만들려면 `.\scripts\build-installer.ps1`을 실행합니다.
 2. Firefox용 폴더를 만듭니다.
 
    ```powershell
@@ -54,9 +54,10 @@ Chrome과 같은 코드를 씁니다. 다른 것은 `manifest.json`뿐이고, `b
 |---|---|
 | 형식은 그대로이거나 `optional` 안에 항목을 더함 | 바로 출시합니다. |
 | 확장이 새 버전이어야 제대로 됨 | `MinExtensionVersion`을 올립니다. 예전 확장에는 "브라우저 확장 업데이트 대기 중"이라고 나옵니다. |
+| 확장에 새 CueBlind가 필요함 | `service-worker.js`의 `MIN_PROGRAM_VERSION`을 올립니다. 확장이 먼저 퍼지면 CueBlind의 **브라우저 연결** 창이 알려 줍니다. CueBlind를 먼저 출시하세요. |
 | 형식이 바뀌어 예전 확장이 못 알아들음 | `CurrentSchemaVersion`을 올립니다. 예전 확장은 멈추고 같은 안내가 나옵니다. |
 
-아래 두 경우에는 출시하기 전에 스토어에 승인된 버전을 확인합니다.
+`MinExtensionVersion`이나 `CurrentSchemaVersion`을 올렸다면 출시하기 전에 스토어에 승인된 버전을 확인합니다.
 
 ```powershell
 .\scripts\check-firefox-store.ps1

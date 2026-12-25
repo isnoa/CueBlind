@@ -84,7 +84,7 @@ function createHarness({ id = EXTENSION_ID, extensionOrigin = `chrome-extension:
       lastError: undefined,
       onMessage: { addListener(fn) { messageListeners.push(fn); } },
       onConnect: { addListener(fn) { connectListeners.push(fn); } },
-      onInstalled: { addListener(fn) { permissionListeners.push(fn); } },
+      onInstalled: { addListener(fn) { chrome.install = fn; } },
       onStartup: { addListener() {} },
       getURL: (name) => `${extensionOrigin}${name}`,
       getManifest: () => ({ version: files.version }),
@@ -110,7 +110,7 @@ function createHarness({ id = EXTENSION_ID, extensionOrigin = `chrome-extension:
     permissions: {
       async contains() { return access.granted; },
       onAdded: { addListener(fn) { permissionListeners.push(fn); } },
-      onRemoved: { addListener() {} },
+      onRemoved: { addListener(fn) { permissionListeners.push(fn); } },
     },
     scripting: {
       async getRegisteredContentScripts({ ids }) { return ids.filter((id) => registered.has(id)); },
@@ -133,6 +133,7 @@ function createHarness({ id = EXTENSION_ID, extensionOrigin = `chrome-extension:
   const nextSteps = [];
   // So does the check for replaced files.
   let updateCheck = null;
+  let announceAgain = null;
   const context = {
     async fetch(url) {
       assert.strictEqual(url, `${extensionOrigin}manifest.json`, "only its own file");
@@ -152,6 +153,10 @@ function createHarness({ id = EXTENSION_ID, extensionOrigin = `chrome-extension:
       if (delay === 3000) {
         updateCheck = fn;
         return "update check";
+      }
+      if (delay === 8000) {
+        announceAgain = fn;
+        return "announce again";
       }
       if (delay !== 5000) {
         return setTimeout(fn, delay);
@@ -227,6 +232,12 @@ function createHarness({ id = EXTENSION_ID, extensionOrigin = `chrome-extension:
     get repeat() { return repeat; },
     files,
     get updateCheck() { return updateCheck; },
+    /** Runs the next try to reach CueBlind, or returns false when none is planned. */
+    announceAgain() {
+      const run = announceAgain;
+      announceAgain = null;
+      return run ? run() : false;
+    },
     nextSteps,
     get lastPort() { return ports[ports.length - 1]; },
   };
@@ -236,7 +247,7 @@ function assertJsonEqual(actual, expected) {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(actual)), expected);
 }
 
-const TOLD_VERSION = { extensionVersion: JSON.parse(readScript("manifest.json")).version };
+const TOLD_VERSION = { extensionVersion: JSON.parse(readScript("manifest.json")).version, minProgramVersion: "0.12.0" };
 
 function lastDiagnostic(h) {
   const updates = h.popupMessages.filter((entry) => entry.type === "popup.status_update");
@@ -1154,7 +1165,11 @@ async function testPageWatchFollowsSiteAccess() {
   assert.strictEqual(h.connectCalls.length, 0);
   await h.changeAccess(true);
   assert.strictEqual(h.connectCalls.length, 1, "the host is started before the first login page");
-  assert.strictEqual(h.lastPort.posted.length, 0);
+  assert.strictEqual(h.lastPort.posted.length, 1);
+  assert.strictEqual(h.lastPort.posted[0].type, "protection.query", "changes nothing");
+  assertJsonEqual(h.lastPort.posted[0].optional, { ...TOLD_VERSION, pageAccess: true });
+  h.lastPort.emitMessage(validStatus(h.lastPort.posted[0].requestId));
+  await flush();
   assertJsonEqual([...h.registered.values()], [{
     id: "cueblind-page-watch",
     js: ["detect.js", "page-watch.js"],
@@ -1165,6 +1180,48 @@ async function testPageWatchFollowsSiteAccess() {
   }]);
   await h.changeAccess(false);
   assert.strictEqual(h.registered.size, 0);
+  assert.strictEqual(h.lastPort.posted.at(-1).optional.pageAccess, false, "CueBlind learns that it was turned off");
+
+  // Added but not allowed yet: CueBlind can tell the user the next step.
+  const added = createHarness();
+  added.chrome.install();
+  await flush();
+  assert.strictEqual(added.registered.size, 0);
+  assert.strictEqual(added.lastPort.posted.length, 1);
+  assertJsonEqual(added.lastPort.posted[0].optional, { ...TOLD_VERSION, pageAccess: false });
+}
+
+async function testExtensionTellsCueBlindAgainAfterItsUpdate() {
+  const h = createHarness();
+  await h.changeAccess(true);
+  h.lastPort.emitMessage(validStatus(h.lastPort.posted[0].requestId));
+  await flush();
+
+  // The setup ends the host. While it runs no new one starts.
+  h.lastPort.emitDisconnect();
+  const connect = h.chrome.runtime.connectNative;
+  h.announceAgain();
+  await flush();
+  assert.strictEqual(h.connectCalls.length, 2);
+  h.lastPort.emitDisconnect();
+  await flush();
+  h.announceAgain();
+  await flush();
+  assert.strictEqual(h.connectCalls.length, 3);
+  h.lastPort.emitMessage(validStatus(h.lastPort.posted[0].requestId));
+  await flush();
+
+  // Without CueBlind it gives up, until something else needs the host.
+  for (let tries = 0; tries < 3; tries += 1) {
+    h.lastPort.emitDisconnect();
+    await flush();
+    assert.notStrictEqual(h.announceAgain(), false, "tries again");
+    await flush();
+  }
+  h.lastPort.emitDisconnect();
+  await flush();
+  assert.strictEqual(h.announceAgain(), false, "but not for ever");
+  assert.strictEqual(connect, h.chrome.runtime.connectNative);
 }
 
 async function testSensitivePagesAreReportedOnceAndCleared() {
@@ -1196,7 +1253,7 @@ async function testSensitivePagesAreReportedOnceAndCleared() {
   assert.strictEqual((await user).ok, true);
   await flush();
   assertJsonEqual(native.posted[2], {
-    optional: TOLD_VERSION,
+    optional: { ...TOLD_VERSION, pageAccess: false },
     schemaVersion: 2,
     type: "sensitive_context.detected",
     requestId: native.posted[2].requestId,
@@ -1227,6 +1284,7 @@ async function testPopupFollowsOutsideChangesQuickly() {
 
 async function testOpenSensitivePageIsReportedAgain() {
   const h = createHarness();
+  await flush();
   const page = h.connectPage(contentSender);
   page.emitMessage(pageDetection());
   assert.strictEqual(h.repeat, null, "not while the answer is awaited");
@@ -1599,6 +1657,8 @@ async function testFirefoxWorksWithAndWithoutGetContexts() {
 
     await h.changeAccess(true);
     assert.strictEqual(h.registered.size, 1, "pages are watched");
+    h.lastPort.emitMessage(validStatus(h.lastPort.posted.at(-1).requestId));
+    await flush();
     const page = h.connectPage({ ...contentSender, id: FIREFOX_ID });
     page.emitMessage({
       type: "content_script.detection",
@@ -1696,7 +1756,7 @@ async function testPopupTellsThatAnUpdateIsWaiting() {
   const stopped = await openPopup({ connection: "disconnected", error: "extension_outdated" });
   assert.ok(stopped.elements.message.textContent.startsWith(WAITING), "told when it does not");
   const program = await openPopup({ connection: "disconnected", error: "program_outdated" });
-  assert.ok(program.elements.message.textContent.includes("CueBlind 창에서 업데이트"), program.elements.message.textContent);
+  assert.ok(program.elements.message.textContent.includes("새 버전이 나왔는지"), program.elements.message.textContent);
 }
 
 async function testHostNameOutsideTheContractIsReportedWithoutIt() {
@@ -1711,7 +1771,7 @@ async function testHostNameOutsideTheContractIsReportedWithoutIt() {
   const native = h.lastPort;
   assert.strictEqual(native?.posted.length, 1, "the page is protected");
   assertJsonEqual({ ...native.posted[0], requestId: "" }, {
-    optional: TOLD_VERSION,
+    optional: { ...TOLD_VERSION },
     schemaVersion: 2,
     type: "sensitive_context.detected",
     requestId: "",
@@ -2001,6 +2061,7 @@ const tests = [
   ["DetectionCoversLoginSignUpAndPayment", testDetectionCoversLoginSignUpAndPayment],
   ["RevealedPasswordIsStillAPassword", testRevealedPasswordIsStillAPassword],
   ["ExtensionReloadsAfterAnUpdate", testExtensionReloadsAfterAnUpdate],
+  ["ExtensionTellsCueBlindAgainAfterItsUpdate", testExtensionTellsCueBlindAgainAfterItsUpdate],
   ["FirefoxWorksWithAndWithoutGetContexts", testFirefoxWorksWithAndWithoutGetContexts],
   ["FirefoxFindsFieldsInClosedShadowRoots", testFirefoxFindsFieldsInClosedShadowRoots],
   ["PopupTextFitsEveryBrowser", testPopupTextFitsEveryBrowser],

@@ -425,7 +425,7 @@ internal static partial class Program
             var input = new MemoryStream();
             await WriteMessageFrameAsync(input, SensitiveContextDetectedMessage.Create("r1", shown, "https://a.example"));
             await WriteMessageFrameAsync(input, SensitiveContextDetectedMessage.Create("r2", shown, "https://b.example"));
-            await WriteMessageFrameAsync(input, SensitiveContextDetectedMessage.Create("r3", none, "https://a.example"));
+            await WriteMessageFrameAsync(input, SensitiveContextDetectedMessage.Create("r3", none, "https://a.example") with { Extension = new("1.2.3") });
             if (truncated)
             {
                 input.WriteByte(1);
@@ -441,6 +441,7 @@ internal static partial class Program
             var left = (SensitiveContextDetectedMessage)dispatcher.Messages[3];
             AssertEqual("https://b.example", left.Origin, "origin");
             AssertEqual(DetectionConfidence.None, left.Confidence, "left");
+            AssertEqual(new ExtensionInfo("1.2.3"), left.Extension, "still the same extension");
             AssertEqual(3, (await ReadAllMessagesAsync(output)).Count, "nothing extra is written to Chrome");
         }
     }

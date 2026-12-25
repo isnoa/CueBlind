@@ -1,5 +1,4 @@
 using System.Windows;
-using CueBlind.Agent.Services;
 using CueBlind.Agent.UI;
 
 namespace CueBlind.Agent;
@@ -9,11 +8,13 @@ public partial class MainWindow : Window
     private readonly AgentStatusViewModel _viewModel;
     private readonly Func<ObsSettingsWindow>? _createObsSettings;
     private readonly Func<ControlSettingsWindow>? _createControlSettings;
+    private readonly Func<BrowserWindow>? _createBrowsers;
 
     public MainWindow(
         AgentStatusViewModel viewModel,
         Func<ObsSettingsWindow>? createObsSettings = null,
-        Func<ControlSettingsWindow>? createControlSettings = null)
+        Func<ControlSettingsWindow>? createControlSettings = null,
+        Func<BrowserWindow>? createBrowsers = null)
     {
         ArgumentNullException.ThrowIfNull(viewModel);
         InitializeComponent();
@@ -24,6 +25,8 @@ public partial class MainWindow : Window
         _createControlSettings = createControlSettings;
         ObsSettingsButton.IsEnabled = createObsSettings is not null;
         ControlSettingsButton.IsEnabled = createControlSettings is not null;
+        _createBrowsers = createBrowsers;
+        BrowserButton.IsEnabled = createBrowsers is not null;
     }
 
     private void OnOpenObsSettings(object sender, RoutedEventArgs e)
@@ -36,17 +39,9 @@ public partial class MainWindow : Window
         Open(_createControlSettings?.Invoke());
     }
 
-    private void OnOpenBrowserGuide(object sender, RoutedEventArgs e)
+    private void OnOpenBrowsers(object sender, RoutedEventArgs e)
     {
-        if (!InstalledBrowsers.OpenGuide())
-        {
-            MessageBox.Show(
-                this,
-                "브라우저 연결 안내를 열지 못했습니다. CueBlind를 다시 설치해 주세요.",
-                "CueBlind",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
-        }
+        Open(_createBrowsers?.Invoke());
     }
 
     private async void OnInstallUpdate(object sender, RoutedEventArgs e)

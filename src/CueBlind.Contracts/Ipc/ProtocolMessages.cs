@@ -3,6 +3,11 @@ using CueBlind.Contracts.Protection;
 
 namespace CueBlind.Contracts.Ipc;
 
+/// <param name="Version">Of the extension.</param>
+/// <param name="MinProgramVersion">The oldest CueBlind that this extension works with.</param>
+/// <param name="PageAccess">Whether the user turned on automatic protection in the popup.</param>
+public sealed record ExtensionInfo(string? Version = null, string? MinProgramVersion = null, bool? PageAccess = null);
+
 public abstract record ProtocolMessage
 {
     public int SchemaVersion { get; }
@@ -11,8 +16,8 @@ public abstract record ProtocolMessage
 
     public string? RequestId { get; }
 
-    /// <summary>The version of the extension that sent a request, or null when it did not tell.</summary>
-    public string? ExtensionVersion { get; init; }
+    /// <summary>What the extension that sent a request told about itself, or null.</summary>
+    public ExtensionInfo? Extension { get; init; }
 
     protected ProtocolMessage(int schemaVersion, string type, string? requestId)
     {

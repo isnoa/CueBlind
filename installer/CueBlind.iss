@@ -315,6 +315,7 @@ begin
   DeleteFile(DataFile('preferences.json'));
   DeleteFile(DataFile('automatic.json'));
   DeleteFile(DataFile('obs.json'));
+  DeleteFile(DataFile('browsers.json'));
   DelTree(DataFile('Logs'), True, True, True);
   DelTree(DataFile('Updates'), True, True, True);
   // Only when nothing else is left in it.

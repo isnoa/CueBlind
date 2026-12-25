@@ -683,14 +683,18 @@ internal static class Program
         foreach (string json in released)
         {
             ProtocolMessage old = ProtocolCodec.Parse(json).Message!;
-            AssertEqual(null, old.ExtensionVersion, "tells no version");
+            AssertEqual(null, old.Extension, "tells nothing");
             AssertEqual(json, Encoding.UTF8.GetString(ProtocolCodec.Serialize(old)), "passed on without change");
 
             // Newer ones may add to "optional" what this program does not know. It is dropped, not passed on.
             string Add(string optional) => json[..^1] + ",\"optional\":" + optional + "}";
             ProtocolMessage current = ProtocolCodec.Parse(
                 Add("""{"extensionVersion":"1.2.3","somethingNew":true,"another":5,"name":"value-1"}""")).Message!;
-            AssertEqual("1.2.3", current.ExtensionVersion, "version read");
+            AssertEqual(new ExtensionInfo("1.2.3"), current.Extension, "version read");
+            const string All = """{"extensionVersion":"1.2.3","minProgramVersion":"1.0.0","pageAccess":false}""";
+            ProtocolMessage complete = ProtocolCodec.Parse(Add(All)).Message!;
+            AssertEqual(new ExtensionInfo("1.2.3", "1.0.0", false), complete.Extension, "everything read");
+            AssertEqual(Add(All), Encoding.UTF8.GetString(ProtocolCodec.Serialize(complete)), "and passed on");
             AssertEqual(
                 Add("""{"extensionVersion":"1.2.3"}"""),
                 Encoding.UTF8.GetString(ProtocolCodec.Serialize(current)),
@@ -701,6 +705,7 @@ internal static class Program
             {
                 "null", "[]", "\"text\"", """{"nested":{}}""", """{"list":[1]}""", """{"none":null}""", """{"text":"two words"}""",
                 """{"bad name":1}""", """{"a":1,"a":2}""", """{"extensionVersion":3}""", """{"extensionVersion":"1.2"}""",
+                """{"minProgramVersion":"1"}""", """{"minProgramVersion":true}""", """{"pageAccess":"yes"}""", """{"pageAccess":1}""",
                 """{"extensionVersion":"1.2.x"}""", """{"extensionVersion":"1.2.3.4"}""",
                 "{" + string.Join(',', Enumerable.Range(0, ProtocolConstants.MaxOptionalCount + 1).Select(index => $"\"n{index}\":1")) + "}",
             })

@@ -60,11 +60,23 @@ public sealed class AgentHostRuntime : IAsyncDisposable
             automaticStore: new AutomaticProtectionStore(
                 Path.Combine(Path.GetDirectoryName(Path.GetFullPath(options.SettingsPath))!, "automatic.json"),
                 services.GetRequiredService<ISafeAgentLogger>())));
-        builder.Services.AddSingleton<NamedPipeAgentServer>();
+        builder.Services.AddSingleton(services => new NamedPipeAgentServer(
+            services.GetRequiredService<IPolicyExecutionService>(),
+            services.GetRequiredService<ISafeAgentLogger>(),
+            services.GetRequiredService<ProtectionControl>())
+        {
+            Browsers = services.GetRequiredService<BrowserConnections>(),
+        });
         builder.Services.AddSingleton(services => new UpdateService(
             services.GetRequiredService<ProtectionControl>(),
             services.GetRequiredService<ISafeAgentLogger>(),
             Path.Combine(Path.GetDirectoryName(Path.GetFullPath(options.SettingsPath))!, "Updates")));
+        builder.Services.AddSingleton(services => new BrowserConnections(
+            Path.Combine(Path.GetDirectoryName(Path.GetFullPath(options.SettingsPath))!, "browsers.json"),
+            services.GetRequiredService<ISafeAgentLogger>(),
+            services.GetRequiredService<UpdateService>().Current));
+        builder.Services.AddTransient<BrowserWindow>();
+        builder.Services.AddSingleton<Func<BrowserWindow>>(services => () => services.GetRequiredService<BrowserWindow>());
         builder.Services.AddSingleton<UpdateViewModel>();
         builder.Services.AddSingleton<AgentStatusViewModel>();
         builder.Services.AddSingleton<ShortcutController>();

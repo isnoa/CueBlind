@@ -10,6 +10,8 @@ public static class ProtocolCodec
 {
     private const string OptionalField = "optional";
     private const string ExtensionVersionField = "extensionVersion";
+    private const string MinProgramVersionField = "minProgramVersion";
+    private const string PageAccessField = "pageAccess";
 
     private static readonly UTF8Encoding StrictUtf8 = new(
         encoderShouldEmitUTF8Identifier: false,
@@ -181,11 +183,25 @@ public static class ProtocolCodec
                     throw new ContractValidationException("Unsupported protocol message type.");
             }
 
-            if (message.ExtensionVersion is not null)
+            if (message.Extension is { } extension)
             {
                 writer.WritePropertyName(OptionalField);
                 writer.WriteStartObject();
-                writer.WriteString(ExtensionVersionField, message.ExtensionVersion);
+                if (extension.Version is not null)
+                {
+                    writer.WriteString(ExtensionVersionField, extension.Version);
+                }
+
+                if (extension.MinProgramVersion is not null)
+                {
+                    writer.WriteString(MinProgramVersionField, extension.MinProgramVersion);
+                }
+
+                if (extension.PageAccess is { } access)
+                {
+                    writer.WriteBoolean(PageAccessField, access);
+                }
+
                 writer.WriteEndObject();
             }
 
@@ -262,9 +278,9 @@ public static class ProtocolCodec
             return Failure(ProtocolErrorCode.InvalidRequestId);
         }
 
-        string? extensionVersion = null;
+        ExtensionInfo? extension = null;
         if (properties.Remove(OptionalField, out JsonElement optional)
-            && !TryReadOptional(optional, out extensionVersion, out ProtocolErrorCode optionalError))
+            && !TryReadOptional(optional, out extension, out ProtocolErrorCode optionalError))
         {
             return Failure(optionalError, requestId);
         }
@@ -277,8 +293,8 @@ public static class ProtocolCodec
             MessageTypes.ProtectionStatus => ParseProtectionStatus(properties, requestId!),
             _ => Failure(ProtocolErrorCode.UnknownMessageType, requestId),
         };
-        return result.IsSuccess && extensionVersion is not null
-            ? ProtocolParseResult.Success(result.Message! with { ExtensionVersion = extensionVersion })
+        return result.IsSuccess && extension is not null
+            ? ProtocolParseResult.Success(result.Message! with { Extension = extension })
             : result;
     }
 
@@ -286,9 +302,9 @@ public static class ProtocolCodec
     /// Reads what this version knows and drops the rest, so that a newer sender can add something. The entries stay
     /// short and simple, and what is forbidden elsewhere is forbidden here.
     /// </summary>
-    private static bool TryReadOptional(JsonElement element, out string? extensionVersion, out ProtocolErrorCode errorCode)
+    private static bool TryReadOptional(JsonElement element, out ExtensionInfo? extension, out ProtocolErrorCode errorCode)
     {
-        extensionVersion = null;
+        extension = null;
         errorCode = ProtocolErrorCode.InvalidSchema;
         if (element.ValueKind != JsonValueKind.Object
             || !TryReadProperties(element, out Dictionary<string, JsonElement> entries)
@@ -313,13 +329,34 @@ public static class ProtocolCodec
             }
         }
 
-        if (entries.TryGetValue(ExtensionVersionField, out JsonElement version))
+        if (!TryReadVersion(entries, ExtensionVersionField, out string? version)
+            || !TryReadVersion(entries, MinProgramVersionField, out string? program))
         {
-            extensionVersion = version.ValueKind == JsonValueKind.String ? version.GetString() : null;
-            return ExtensionCompatibility.IsValidVersion(extensionVersion);
+            return false;
         }
 
+        bool? access = null;
+        if (entries.ContainsKey(PageAccessField))
+        {
+            if (!TryGetBool(entries, PageAccessField, out bool value))
+            {
+                return false;
+            }
+
+            access = value;
+        }
+
+        var info = new ExtensionInfo(version, program, access);
+        extension = info == new ExtensionInfo() ? null : info;
         return true;
+    }
+
+    /// <summary>Returns false for an entry that is there but no version.</summary>
+    private static bool TryReadVersion(Dictionary<string, JsonElement> entries, string name, out string? version)
+    {
+        version = null;
+        return !entries.ContainsKey(name)
+            || (TryGetString(entries, name, out version) && ExtensionCompatibility.IsValidVersion(version));
     }
 
     private static ProtocolParseResult ParseSensitiveContext(

@@ -55,6 +55,7 @@ public static class SafeLogEvents
     public const string ProviderProtectionLost = "agent.provider.protection_lost";
     public const string ProviderRecheckFailed = "agent.provider.recheck_failed";
     public const string ObsRestoreSaveFailed = "agent.obs.restore_save_failed";
+    public const string BrowserConnectionsSaveFailed = "agent.browsers.save_failed";
     public const string UpdateCheckFailed = "agent.update.check_failed";
     public const string UpdateInstalling = "agent.update.installing";
     public const string UpdateFailed = "agent.update.failed";
@@ -114,6 +115,7 @@ public static class SafeLogEvents
         ProviderProtectionLost,
         ProviderRecheckFailed,
         ObsRestoreSaveFailed,
+        BrowserConnectionsSaveFailed,
         UpdateCheckFailed,
         UpdateInstalling,
         UpdateFailed,
