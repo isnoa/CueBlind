@@ -12,7 +12,7 @@ namespace CueBlind.Agent.Services;
 public sealed record DesktopWindow(Rect Bounds, bool IsBrowser, bool IsMaximized, bool IsFramed, bool IsOpaque);
 
 /// <summary>
-/// Tells whether full-screen programs hide Chrome completely. Chrome itself does not notice a window without a
+/// Tells whether full-screen programs hide the browser completely. Chrome itself does not notice a window without a
 /// frame (WS_POPUP), as games in full screen use it, and still calls the page visible. In doubt the answer is no,
 /// because protection ends when it is yes.
 /// </summary>
@@ -29,7 +29,13 @@ public static class BrowserCover
     private const int ExtendedFrameBounds = 9;
     private const int Cloaked = 14;
     private const uint QueryLimitedInformation = 0x1000;
+    private const uint SnapshotProcesses = 2;
+    private const int ProcessCheckInterval = 500;
+    private const string NativeHost = "CueBlind.NativeHost.exe";
     private static readonly IntPtr PerMonitorAware = new(-4);
+    private static readonly Lock Sync = new();
+    private static long _processesReadAt = long.MinValue;
+    private static IReadOnlyCollection<(uint Id, uint ParentId, string Name)> _processes = [];
 
     private delegate bool WindowCallback(IntPtr window, IntPtr data);
 
@@ -80,7 +86,7 @@ public static class BrowserCover
             }
         }
 
-        // Without a window Chrome is minimized or closed, and the extension reports that itself.
+        // Without a window the browser is minimized or closed, and the extension reports that itself.
         return found;
     }
 
@@ -104,7 +110,7 @@ public static class BrowserCover
                     windows.Add(new DesktopWindow(
                         new Rect(new Point(bounds.Left, bounds.Top), new Point(bounds.Right, bounds.Bottom)),
                         // Clicks go through a notice, such as the one about leaving full screen. It shows no page.
-                        (extended & Transparent) == 0 && IsChrome(handle),
+                        (extended & Transparent) == 0 && IsBrowser(handle),
                         IsZoomed(handle),
                         isFramed,
                         (extended & seeThrough) == 0 && GetWindowRgnBox(handle, out PixelRect _) == 0));
@@ -116,15 +122,83 @@ public static class BrowserCover
         return windows;
     }
 
-    private static bool IsChrome(IntPtr window)
+    private static bool IsBrowser(IntPtr window)
     {
         var text = new StringBuilder(1024);
-        if (GetClassName(window, text, text.Capacity) == 0
-            || !text.ToString().StartsWith("Chrome_WidgetWin_", StringComparison.Ordinal))
+        if (GetClassName(window, text, text.Capacity) == 0)
         {
             return false;
         }
 
+        string windowClass = text.ToString();
+        bool isChromium = windowClass.StartsWith("Chrome_WidgetWin_", StringComparison.Ordinal);
+        if (!isChromium && windowClass != "MozillaWindowClass")
+        {
+            return false;
+        }
+
+        if (isChromium && IsChrome(window, text))
+        {
+            return true;
+        }
+
+        // Someone who uses CueBlind only in Chrome may have another browser open next to a game all the time, so only
+        // one with the extension counts. It has started a NativeHost.
+        _ = GetWindowThreadProcessId(window, out uint processId);
+        lock (Sync)
+        {
+            long now = Environment.TickCount64;
+            if (_processesReadAt == long.MinValue || now - _processesReadAt >= ProcessCheckInterval)
+            {
+                _processes = GetProcesses();
+                _processesReadAt = now;
+            }
+
+            return HasStartedNativeHost(_processes, processId);
+        }
+    }
+
+    public static bool HasStartedNativeHost(
+        IReadOnlyCollection<(uint Id, uint ParentId, string Name)> processes,
+        uint browserId)
+    {
+        // Nothing is known, so the window may show a login page.
+        return processes.Count == 0 || processes.Any(host =>
+            host.Name.Equals(NativeHost, StringComparison.OrdinalIgnoreCase)
+            && (host.ParentId == browserId
+                // Older Chromium starts the host through a command prompt.
+                || processes.Any(shell => shell.Id == host.ParentId
+                    && shell.ParentId == browserId
+                    && shell.Name.Equals("cmd.exe", StringComparison.OrdinalIgnoreCase))));
+    }
+
+    private static List<(uint Id, uint ParentId, string Name)> GetProcesses()
+    {
+        var processes = new List<(uint, uint, string)>();
+        IntPtr snapshot = CreateToolhelp32Snapshot(SnapshotProcesses, 0);
+        if (snapshot == new IntPtr(-1))
+        {
+            return processes;
+        }
+
+        try
+        {
+            var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf<ProcessEntry>() };
+            for (bool found = Process32First(snapshot, ref entry); found; found = Process32Next(snapshot, ref entry))
+            {
+                processes.Add((entry.ProcessId, entry.ParentProcessId, entry.ExeFile));
+            }
+        }
+        finally
+        {
+            CloseHandle(snapshot);
+        }
+
+        return processes;
+    }
+
+    private static bool IsChrome(IntPtr window, StringBuilder text)
+    {
         // Many other programs are built with the same window class.
         _ = GetWindowThreadProcessId(window, out uint processId);
         IntPtr process = OpenProcess(QueryLimitedInformation, false, processId);
@@ -152,6 +226,23 @@ public static class BrowserCover
         public int Top;
         public int Right;
         public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ProcessEntry
+    {
+        public uint Size;
+        public uint Usage;
+        public uint ProcessId;
+        public IntPtr DefaultHeapId;
+        public uint ModuleId;
+        public uint Threads;
+        public uint ParentProcessId;
+        public int BasePriority;
+        public uint Flags;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string ExeFile;
     }
 
     [DllImport("user32.dll")]
@@ -193,6 +284,17 @@ public static class BrowserCover
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint processId);
+
+    [DllImport("kernel32.dll", EntryPoint = "Process32FirstW", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool Process32First(IntPtr snapshot, ref ProcessEntry entry);
+
+    [DllImport("kernel32.dll", EntryPoint = "Process32NextW", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool Process32Next(IntPtr snapshot, ref ProcessEntry entry);
 
     [DllImport("kernel32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

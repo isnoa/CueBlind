@@ -32,7 +32,7 @@ public sealed class ProtectionControl : IDisposable
     // How often the extension repeats the report of an open page (REPEAT_REPORT_MS in service-worker.js).
     private static readonly TimeSpan DefaultRepeatInterval = TimeSpan.FromSeconds(5);
 
-    // After this many missing reports the page is gone: Chrome was ended without a chance to report it.
+    // After this many missing reports the page is gone: the browser was ended without a chance to report it.
     private const int MissedReports = 3;
 
     // How often it is checked whether a full-screen program hides the open pages.
@@ -410,8 +410,8 @@ public sealed class ProtectionControl : IDisposable
     }
 
     /// <summary>
-    /// Runs while a sensitive page is open. A program in full screen that hides Chrome counts as leaving the page,
-    /// and showing Chrome again as opening it.
+    /// Runs while a sensitive page is open. A program in full screen that hides the browser counts as leaving the page,
+    /// and showing the browser again as opening it.
     /// </summary>
     private async Task WatchCoverAsync()
     {

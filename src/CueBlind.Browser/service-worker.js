@@ -1,12 +1,15 @@
-// CueBlind MV3 service worker: the only extension context that talks to the Native Messaging host.
+// CueBlind MV3 background, a service worker in Chrome and an event page in Firefox: the only extension context that talks to the Native Messaging host.
 // Content scripts send minimal detection flags here; this worker validates sender/schema and forwards
 // only Contracts v2 request types to com.cueblind.native_host. No message content is logged.
 
 // The version of this code, the same as in manifest.json. When the files were replaced while Chrome was closed, Chrome
 // shows the new manifest but goes on with the old code, so chrome.runtime.getManifest() cannot tell the difference.
-const CODE_VERSION = "0.11.2";
+const CODE_VERSION = "0.12.0";
 const NATIVE_HOST_NAME = "com.cueblind.native_host";
+// The version of the messages, not of CueBlind. What both sides may add later goes into the object "optional", and
+// the receiver ignores the entries that it does not know. Everything else stays strict.
 const SCHEMA_VERSION = 2;
+const MAX_OPTIONAL_COUNT = 16;
 const MAX_MESSAGE_BYTES = 16 * 1024;
 const REQUEST_TIMEOUT_MS = 7000;
 const PAGE_WATCH_FILES = ["detect.js", "page-watch.js"];
@@ -18,6 +21,10 @@ const NEXT_STEP_MS = 500;
 // An update of CueBlind ends the host first and is finished within this many checks.
 const UPDATE_CHECK_MS = 3000;
 const UPDATE_CHECKS = 20;
+
+// chrome-extension://<ID>/ or, with an ID that Firefox makes up for each profile, moz-extension://<UUID>/
+const EXTENSION_ORIGIN = chrome.runtime.getURL("");
+const IS_CHROME = EXTENSION_ORIGIN.startsWith("chrome-extension:");
 
 // Automatic detection exists only while the user grants access to web pages in the popup.
 const SITE_ACCESS = Object.freeze({ origins: ["http://*/*", "https://*/*"] });
@@ -235,7 +242,22 @@ function aggregateProtectionState(...states) {
   return ["unavailable", "attention_required"].find((state) => states.includes(state)) ?? "unknown";
 }
 
-function validateOutboundMessage(message) {
+/** Removes "optional" from a message, or returns null when it is not a short list of simple values. */
+function withoutOptional(message) {
+  if (!isPlainObject(message) || !("optional" in message)) {
+    return message;
+  }
+  const { optional, ...rest } = message;
+  return isPlainObject(optional)
+    && Object.keys(optional).length <= MAX_OPTIONAL_COUNT
+    && Object.entries(optional).every(([name, value]) => isValidIdentifier(name)
+      && (typeof value === "boolean" || typeof value === "number" || isValidIdentifier(value)))
+    ? rest
+    : null;
+}
+
+function validateOutboundMessage(outbound) {
+  const message = withoutOptional(outbound);
   if (isPlainObject(message) && message.type === "protection.query") {
     return hasExactKeys(message, ["schemaVersion", "type", "requestId"])
       && message.schemaVersion === SCHEMA_VERSION
@@ -271,7 +293,15 @@ function validateOutboundMessage(message) {
     && message.source === "user_action";
 }
 
-function validateInboundMessage(message, expectedRequestId) {
+function validateInboundMessage(inbound, expectedRequestId) {
+  const message = withoutOptional(inbound);
+  // The program and the extension are updated at different times. This is the one answer that is understood also from
+  // another version of the protocol, so that the user learns what to update.
+  if (isPlainObject(message) && message.type === "protocol.error" && message.code === "unsupported_protocol_version"
+      && Number.isInteger(message.schemaVersion) && message.schemaVersion !== SCHEMA_VERSION
+      && (message.requestId === null || message.requestId === expectedRequestId)) {
+    return { ok: false, error: message.schemaVersion > SCHEMA_VERSION ? "extension_outdated" : "program_outdated" };
+  }
   if (!isPlainObject(message) || message.schemaVersion !== SCHEMA_VERSION
       || !INBOUND_TYPES.has(message.type)) {
     return { ok: false, error: "invalid_inbound_message" };
@@ -423,7 +453,14 @@ function handleNativeDisconnect(port) {
   watchForUpdate(UPDATE_CHECKS);
 }
 
+/**
+ * Only for the folder that the setup of CueBlind writes. Firefox takes a signed package as a whole and starts the
+ * new version itself. Without getContexts nobody could tell whether the popup is open.
+ */
 function watchForUpdate(checks) {
+  if (!IS_CHROME || typeof chrome.runtime.getContexts !== "function") {
+    return;
+  }
   clearTimeout(updateTimer);
   updateTimer = checks > 0
     ? setTimeout(() => reloadAfterUpdate().then(() => watchForUpdate(checks - 1)), UPDATE_CHECK_MS)
@@ -478,6 +515,7 @@ function sendNativeRequest(message, isAutomatic = message.type === "protection.q
     setDiagnostic("native_request_invalid");
     return Promise.resolve({ ok: false, error: "invalid_outbound_message" });
   }
+  message = { ...message, optional: { extensionVersion: CODE_VERSION } };
   let serialized;
   try {
     serialized = JSON.stringify(message);
@@ -558,7 +596,7 @@ function isExtensionPageSender(sender) {
     return false;
   }
   return typeof sender.url === "string"
-    && sender.url.startsWith(`chrome-extension://${chrome.runtime.id}/`);
+    && sender.url.startsWith(EXTENSION_ORIGIN);
 }
 
 function isContentScriptSender(sender, allowEmbedded = false) {

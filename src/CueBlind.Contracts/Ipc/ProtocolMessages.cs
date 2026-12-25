@@ -11,6 +11,9 @@ public abstract record ProtocolMessage
 
     public string? RequestId { get; }
 
+    /// <summary>The version of the extension that sent a request, or null when it did not tell.</summary>
+    public string? ExtensionVersion { get; init; }
+
     protected ProtocolMessage(int schemaVersion, string type, string? requestId)
     {
         if (schemaVersion != ProtocolConstants.CurrentSchemaVersion)

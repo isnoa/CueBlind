@@ -9,6 +9,8 @@
   #define AppName "CueBlind Test"
   #define AppGuid "7D0E4C52-3B86-4B43-9A57-5E4B0F6A2C11"
   #define HostsKey "Software\CueBlind Test\NativeMessagingHosts"
+  #define EdgeHostsKey "Software\CueBlind Test\Edge\NativeMessagingHosts"
+  #define FirefoxHostsKey "Software\CueBlind Test\Mozilla\NativeMessagingHosts"
   #define RunKey "Software\CueBlind Test\Run"
   #define FormerName "KeyShield Test"
   #define FormerHostsKey "Software\KeyShield Test\NativeMessagingHosts"
@@ -17,7 +19,10 @@
 #else
   #define AppName "CueBlind"
   #define AppGuid "B0B1B7C4-52B7-4B0C-8E2F-6C0C5E1D9A34"
+  ; Also read by Brave, Opera, Vivaldi and whoever else does not change this part of Chromium. scripts\BROWSERS.md
   #define HostsKey "Software\Google\Chrome\NativeMessagingHosts"
+  #define EdgeHostsKey "Software\Microsoft\Edge\NativeMessagingHosts"
+  #define FirefoxHostsKey "Software\Mozilla\NativeMessagingHosts"
   #define RunKey "Software\Microsoft\Windows\CurrentVersion\Run"
   ; Up to version 0.9.6. The GUID is still the same, so that Windows lists only one of the two.
   #define FormerName "KeyShield"
@@ -57,6 +62,9 @@ OutputBaseFilename={#StringChange(AppName, " ", "-")}-Setup-{#AppVersion}
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 
 [InstallDelete]
+; Up to 0.11.2 there was a guide for Chrome only.
+Type: files; Name: "{app}\chrome-guide.html"
+Type: files; Name: "{autoprograms}\{#AppName} Chrome 연결 안내.lnk"
 ; The name before 0.11.2. Chrome kept running the old code after an update until the file got a new name.
 Type: files; Name: "{app}\extension\background.js"
 
@@ -67,32 +75,46 @@ Source: "{#SourceDir}\extension\manifest.json"; DestDir: "{app}\extension"; Flag
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\CueBlind.Agent.exe"
-Name: "{autoprograms}\{#AppName} Chrome 연결 안내"; Filename: "{app}\chrome-guide.html"
+Name: "{autoprograms}\{#AppName} 브라우저 연결 안내"; Filename: "{app}\CueBlind.Agent.exe"; Parameters: "--browser-guide"
 
 [Registry]
 Root: HKCU; Subkey: "{#HostsKey}\com.cueblind.native_host"; ValueType: string; ValueData: "{app}\com.cueblind.native_host.json"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "{#EdgeHostsKey}\com.cueblind.native_host"; ValueType: string; ValueData: "{app}\com.cueblind.native_host.json"; Flags: uninsdeletekey
+; Firefox has a key and a manifest of its own. The NativeHost accepts it only with exactly this path.
+Root: HKCU; Subkey: "{#FirefoxHostsKey}\com.cueblind.native_host"; ValueType: string; ValueData: "{app}\com.cueblind.native_host.firefox.json"; Flags: uninsdeletekey
 
 [Run]
 ; CueBlind runs its own update with /SILENT /RELAUNCH=1.
 Filename: "{app}\CueBlind.Agent.exe"; Flags: nowait; Check: IsRelaunch
 Filename: "{app}\CueBlind.Agent.exe"; Description: "CueBlind 실행"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\chrome-guide.html"; Description: "Chrome 연결 방법 보기"; Flags: shellexec nowait postinstall skipifsilent; Check: IsFirstInstall
+Filename: "{app}\CueBlind.Agent.exe"; Parameters: "--browser-guide"; Description: "브라우저 연결 방법 보기"; Flags: nowait postinstall skipifsilent; Check: IsFirstInstall
 
 [Code]
 const
-  HostKey = '{#HostsKey}\com.cueblind.native_host';
+  HostKeyCount = 3;
   FormerHostKey = '{#FormerHostsKey}\com.keyshield.native_host';
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{' + '{#AppGuid}' + '}_is1';
 
 var
   FirstInstall: Boolean;
-  // What Chrome used before this setup removed it for the time of the installation.
-  PreviousHost: String;
+  // What the browsers used before this setup removed it for the time of the installation.
+  PreviousHosts: array[0..2] of String;
   // KeyShield was removed, and it started with Windows.
   StartsWithWindows: Boolean;
 
 function CredDelete(Target: String; Kind, Flags: Cardinal): Boolean;
   external 'CredDeleteW@advapi32.dll stdcall uninstallonly';
+
+// Where each browser looks for the host.
+function HostKey(Index: Integer): String;
+begin
+  case Index of
+    0: Result := '{#HostsKey}';
+    1: Result := '{#EdgeHostsKey}';
+    2: Result := '{#FirefoxHostsKey}';
+  end;
+  Result := Result + '\com.cueblind.native_host';
+end;
 
 function DataFile(Name: String): String;
 begin
@@ -204,35 +226,46 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Index: Integer;
+  Found: Boolean;
 begin
   Result := RemoveFormerProgram;
   if Result <> '' then
     Exit;
 
-  // Chrome starts the host again at once while the extension is in use, and the running host would block
+  // The browser starts the host again at once while the extension is in use, and the running host would block
   // the files. Without the entry it cannot; [Registry] writes it again after the files.
-  if RegQueryStringValue(HKCU, HostKey, '', PreviousHost) then
-  begin
-    RegDeleteKeyIncludingSubkeys(HKCU, HostKey);
-    // For a start that was already under way.
+  Found := False;
+  for Index := 0 to HostKeyCount - 1 do
+    if RegQueryStringValue(HKCU, HostKey(Index), '', PreviousHosts[Index]) then
+    begin
+      RegDeleteKeyIncludingSubkeys(HKCU, HostKey(Index));
+      Found := True;
+    end;
+  // For a start that was already under way.
+  if Found then
     Sleep(500);
-  end;
   // Holds no state, and Windows would wait 30 seconds for it.
   EndProgram(ExpandConstant('{app}'), 'CueBlind.NativeHost.exe');
 end;
 
 procedure DeinitializeSetup;
 var
-  Code: Integer;
+  Code, Index: Integer;
+  Failed: Boolean;
 begin
   // The installation did not get as far as [Registry].
-  if (PreviousHost <> '') and not RegKeyExists(HKCU, HostKey) then
-  begin
-    RegWriteStringValue(HKCU, HostKey, '', PreviousHost);
-    // An update that failed must not leave the user without CueBlind.
-    if IsRelaunch then
-      Exec(ExpandConstant('{app}\CueBlind.Agent.exe'), '--background', '', SW_SHOWNORMAL, ewNoWait, Code);
-  end;
+  Failed := False;
+  for Index := 0 to HostKeyCount - 1 do
+    if (PreviousHosts[Index] <> '') and not RegKeyExists(HKCU, HostKey(Index)) then
+    begin
+      RegWriteStringValue(HKCU, HostKey(Index), '', PreviousHosts[Index]);
+      Failed := True;
+    end;
+  // An update that failed must not leave the user without CueBlind.
+  if Failed and IsRelaunch then
+    Exec(ExpandConstant('{app}\CueBlind.Agent.exe'), '--background', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 // The guide shows the real folder. If this fails, the path with the environment variable stays, which works too.
@@ -243,11 +276,11 @@ var
 begin
   Folder := ExpandConstant('{app}');
   StringChangeEx(Folder, '&', '&amp;', True);
-  if LoadStringFromFile(ExpandConstant('{app}\chrome-guide.html'), Content) then
+  if LoadStringFromFile(ExpandConstant('{app}\browser-guide.html'), Content) then
   begin
     Text := Utf8Decode(Content);
     if (StringChangeEx(Text, '%LOCALAPPDATA%\Programs\CueBlind', Folder, True) = 0)
-      or not SaveStringToFile(ExpandConstant('{app}\chrome-guide.html'), Utf8Encode(Text), False) then
+      or not SaveStringToFile(ExpandConstant('{app}\browser-guide.html'), Utf8Encode(Text), False) then
       Log('Could not write the folder into the guide.');
   end;
 end;

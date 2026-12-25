@@ -38,7 +38,7 @@ foreach ($project in 'CueBlind.NativeHost', 'CueBlind.Agent') {
 }
 
 Copy-Item -LiteralPath (Join-Path $root 'src\CueBlind.Browser') -Destination (Join-Path $app 'extension') -Recurse
-Copy-Item -Path (Join-Path $root 'installer\com.cueblind.native_host.json'), (Join-Path $root 'installer\chrome-guide.html') -Destination $app
+Copy-Item -Path (Join-Path $root 'installer\com.cueblind.native_host*.json'), (Join-Path $root 'installer\browser-guide.html') -Destination $app
 
 # The license of .NET asks for these two files next to the runtime.
 $runtime = (Get-Content -LiteralPath (Join-Path $app 'CueBlind.Agent.runtimeconfig.json') -Raw | ConvertFrom-Json).runtimeOptions.includedFrameworks |

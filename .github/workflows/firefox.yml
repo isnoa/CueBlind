@@ -1,0 +1,55 @@
+# Builds and checks the Firefox extension, and sends it to Mozilla when asked to. Started by hand only: Mozilla accepts
+# each version once, and the normal build and the releases do not wait for it.
+#
+# Secrets (Settings > Secrets and variables > Actions): AMO_API_KEY, AMO_API_SECRET
+name: firefox
+
+on:
+  workflow_dispatch:
+    inputs:
+      send:
+        description: Send this version to Mozilla
+        type: choice
+        options: [no, listed, unlisted]
+        default: no
+      check_store:
+        description: Fail unless the store has the extension that this source needs
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and check
+        shell: pwsh
+        run: ./scripts/sign-firefox-extension.ps1 -LintOnly
+      - name: Look at the store
+        if: inputs.check_store
+        shell: pwsh
+        run: ./scripts/check-firefox-store.ps1
+      - name: Send
+        if: inputs.send != 'no'
+        shell: pwsh
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_API_KEY }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_API_SECRET }}
+          CHANNEL: ${{ inputs.send }}
+        run: |
+          if (-not $env:WEB_EXT_API_KEY -or -not $env:WEB_EXT_API_SECRET) {
+              '::warning::Not sent: the secrets AMO_API_KEY and AMO_API_SECRET are not set.'
+              exit 0
+          }
+          ./scripts/sign-firefox-extension.ps1 -Channel $env:CHANNEL
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firefox-extension
+          path: |
+            artifacts/CueBlind-Firefox-*.zip
+            artifacts/*.xpi
+          if-no-files-found: error

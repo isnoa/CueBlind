@@ -93,6 +93,9 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
 
     public string PipeName => _pipeName;
 
+    /// <summary>Only tests change it.</summary>
+    public string MinExtensionVersion { get; init; } = ProtocolConstants.MinExtensionVersion;
+
     public static string ResolveCurrentPipeName()
     {
         SecurityIdentifier sid = GetCurrentUserSid();
@@ -611,7 +614,7 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
                     await _control.HandleDetectionAsync(detection).ConfigureAwait(false);
                 }
 
-                return CreateAnswer(detected.RequestId!, _policyService.Status);
+                return CreateAnswer(detected, _policyService.Status);
             }
 
             case ProtectionSetMessage set:
@@ -619,7 +622,7 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
 
             // The monitor keeps this status current, so a query only reads it and never calls a provider.
             case ProtectionQueryMessage query:
-                return CreateAnswer(query.RequestId!, _policyService.Status);
+                return CreateAnswer(query, _policyService.Status);
 
             default:
                 _logger.Warning(SafeLogEvents.PipeRequestUnexpectedDirection);
@@ -661,15 +664,16 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
         }
 
         return CreateAnswer(
-            set.RequestId!,
+            set,
             await _control.SetAsync(target, targetEnabled, cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>
     /// The extension does not know what the user turned on. A provider that only looks at OBS reports the same for
     /// a channel that is off and for one that was lost, for example after a start, so the answer tells them apart.
+    /// An extension that is too old is told so, but what it reports still counts: rather protect than refuse.
     /// </summary>
-    private ProtectionStatusMessage CreateAnswer(string requestId, ProtectionStatus status)
+    private ProtectionStatusMessage CreateAnswer(ProtocolMessage request, ProtectionStatus status)
     {
         ProtectionPolicy policy = _policyService.Policy;
         MediaChannel[] off =
@@ -682,9 +686,12 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
                 || ObsDetailCodes.Split(detail).Channel is not { } channel
                 || !off.Contains(channel))
             .Concat(off.Select(ProtectionProviderDetailCodes.DisabledByUser))
+            .Concat(ExtensionCompatibility.IsOutdated(request.ExtensionVersion, MinExtensionVersion)
+                ? [ExtensionCompatibility.UpdateRequired]
+                : [])
             .Distinct(StringComparer.Ordinal);
         return ProtectionStatusMessage.Create(
-            requestId,
+            request.RequestId!,
             ProtectionStatus.Create(status.Camera, status.Screen, status.Audio, details));
     }
 

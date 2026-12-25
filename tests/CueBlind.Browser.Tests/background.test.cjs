@@ -23,7 +23,11 @@ const contentSender = {
   tab: { id: 7, url: "https://example.com/login?token=secret" },
 };
 
-function createHarness() {
+// Firefox makes up the address of the extension for each profile; the ID is the one of its manifest.
+const FIREFOX_ID = "cueblind@isnoa.github.io";
+const FIREFOX_ORIGIN = "moz-extension://6f0c5c5e-1d2b-4b0c-8e2f-6c0c5e1d9a34/";
+
+function createHarness({ id = EXTENSION_ID, extensionOrigin = `chrome-extension://${EXTENSION_ID}/`, hasGetContexts = true } = {}) {
   let uuidCounter = 0;
   const messageListeners = [];
   const popupMessages = [];
@@ -76,15 +80,15 @@ function createHarness() {
 
   const chrome = {
     runtime: {
-      id: EXTENSION_ID,
+      id,
       lastError: undefined,
       onMessage: { addListener(fn) { messageListeners.push(fn); } },
       onConnect: { addListener(fn) { connectListeners.push(fn); } },
       onInstalled: { addListener(fn) { permissionListeners.push(fn); } },
       onStartup: { addListener() {} },
-      getURL: (name) => `chrome-extension://${EXTENSION_ID}/${name}`,
+      getURL: (name) => `${extensionOrigin}${name}`,
       getManifest: () => ({ version: files.version }),
-      async getContexts() { return files.popupOpen ? [{}] : []; },
+      ...(hasGetContexts ? { getContexts: async () => (files.popupOpen ? [{}] : []) } : {}),
       reload() { files.reloads += 1; },
       connectNative(name) {
         connectCalls.push(name);
@@ -131,7 +135,7 @@ function createHarness() {
   let updateCheck = null;
   const context = {
     async fetch(url) {
-      assert.strictEqual(url, `chrome-extension://${EXTENSION_ID}/manifest.json`, "only its own file");
+      assert.strictEqual(url, `${extensionOrigin}manifest.json`, "only its own file");
       if (files.version === null) {
         throw new Error("being replaced");
       }
@@ -232,6 +236,8 @@ function assertJsonEqual(actual, expected) {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(actual)), expected);
 }
 
+const TOLD_VERSION = { extensionVersion: JSON.parse(readScript("manifest.json")).version };
+
 function lastDiagnostic(h) {
   const updates = h.popupMessages.filter((entry) => entry.type === "popup.status_update");
   return updates.length > 0 ? updates[updates.length - 1].state.diagnostic : null;
@@ -262,7 +268,7 @@ async function testProtectionSetFlowAndDuplicateConnection() {
   const request = port.posted[0];
   assert.deepStrictEqual(
     Object.keys(request).sort(),
-    ["audioProtection", "cameraProtection", "requestId", "schemaVersion", "screenProtection", "source", "target", "type"]);
+    ["audioProtection", "cameraProtection", "optional", "requestId", "schemaVersion", "screenProtection", "source", "target", "type"]);
   assert.strictEqual(request.schemaVersion, 2);
   assert.strictEqual(request.type, "protection.set");
   assert.strictEqual(request.target, "obs_camera");
@@ -312,7 +318,7 @@ async function testContentDetectionDataMinimization() {
   const request = port.posted[0];
   assert.deepStrictEqual(
     Object.keys(request).sort(),
-    ["confidence", "origin", "requestId", "schemaVersion", "signals", "type"]);
+    ["confidence", "optional", "origin", "requestId", "schemaVersion", "signals", "type"]);
   assert.strictEqual(request.type, "sensitive_context.detected");
   assert.strictEqual(request.origin, "https://example.com");
   assert.strictEqual(request.confidence, "high");
@@ -682,7 +688,7 @@ const cameraRequest = (enabled) => ({
   type: "popup.set_protection", target: "obs_camera", cameraProtection: enabled, screenProtection: false, audioProtection: false,
 });
 
-function createPopup(initialState) {
+function createPopup(initialState, extensionOrigin = `chrome-extension://${EXTENSION_ID}/`) {
   const popupPath = path.join(path.dirname(backgroundPath), "popup.js");
   const elements = {};
   const timers = new Map();
@@ -717,6 +723,7 @@ function createPopup(initialState) {
       async remove() { popup.access = false; return true; },
     },
     runtime: {
+      getURL: (name) => `${extensionOrigin}${name}`,
       onMessage: { addListener(fn) { onMessage = fn; } },
       async sendMessage(message) {
         popup.sent.push(message);
@@ -953,7 +960,7 @@ async function testStatusQueryIsReadOnlyAndQuiet() {
 
   const first = query();
   const port = h.lastPort;
-  assert.deepStrictEqual(Object.keys(port.posted[0]).sort(), ["requestId", "schemaVersion", "type"]);
+  assert.deepStrictEqual(Object.keys(port.posted[0]).sort(), ["optional", "requestId", "schemaVersion", "type"]);
   assert.strictEqual(port.posted[0].type, "protection.query");
   const updates = h.popupMessages.length;
   port.emitMessage(validStatus(port.posted[0].requestId));
@@ -1189,6 +1196,7 @@ async function testSensitivePagesAreReportedOnceAndCleared() {
   assert.strictEqual((await user).ok, true);
   await flush();
   assertJsonEqual(native.posted[2], {
+    optional: TOLD_VERSION,
     schemaVersion: 2,
     type: "sensitive_context.detected",
     requestId: native.posted[2].requestId,
@@ -1573,6 +1581,124 @@ async function testExtensionReloadsAfterAnUpdate() {
   assert.strictEqual(next.files.reloads, 1, "found when the worker starts again, also when Chrome knows the new manifest");
 }
 
+async function testFirefoxWorksWithAndWithoutGetContexts() {
+  for (const hasGetContexts of [false, true]) {
+    const h = createHarness({ id: FIREFOX_ID, extensionOrigin: FIREFOX_ORIGIN, hasGetContexts });
+    assert.strictEqual(h.updateCheck, null, "Firefox replaces the package itself");
+
+    const sender = { id: FIREFOX_ID, url: `${FIREFOX_ORIGIN}popup.html` };
+    const state = h.dispatch({ type: "popup.query_status" }, sender);
+    assert.deepStrictEqual(h.connectCalls, ["com.cueblind.native_host"]);
+    h.lastPort.emitMessage(validStatus(h.lastPort.posted[0].requestId));
+    assert.strictEqual((await state).ok, true, "the popup of Firefox is accepted");
+    for (const url of [popupSender.url, "moz-extension://00000000-0000-4000-8000-000000000000/popup.html", "https://example.com/"]) {
+      assertJsonEqual(
+        await h.dispatch({ type: "popup.query_status" }, { id: FIREFOX_ID, url }),
+        { ok: false, error: "forbidden" });
+    }
+
+    await h.changeAccess(true);
+    assert.strictEqual(h.registered.size, 1, "pages are watched");
+    const page = h.connectPage({ ...contentSender, id: FIREFOX_ID });
+    page.emitMessage({
+      type: "content_script.detection",
+      detection: {
+        origin: "https://example.com",
+        signals: { urlKeywordMatched: true, passwordInputPresent: true, authFormHintPresent: false },
+      },
+    });
+    assert.strictEqual(h.lastPort.posted.at(-1).type, "sensitive_context.detected");
+    h.lastPort.emitMessage(validStatus(h.lastPort.posted.at(-1).requestId));
+    await new Promise(setImmediate);
+
+    // As after an update of CueBlind, which ends the host.
+    h.lastPort.emitDisconnect();
+    h.files.version = "99.0.0";
+    assert.strictEqual(h.updateCheck, null, "nothing to reload");
+    assert.strictEqual(h.files.reloads, 0);
+  }
+
+  // Chrome without the API: rather the old code than a reload behind an open popup.
+  assert.strictEqual(createHarness({ hasGetContexts: false }).updateCheck, null);
+}
+
+function testFirefoxFindsFieldsInClosedShadowRoots() {
+  class HTMLElement {
+    constructor(closed) { Object.assign(this, { shadowRoot: null, openOrClosedShadowRoot: closed }); }
+  }
+  const password = fakeInput({ type: "password" });
+  const closed = fakeRoot(() => [password]);
+  const run = (element) => {
+    const window = { innerWidth: 300, innerHeight: 40 };
+    window.top = window;
+    const context = {
+      window,
+      location: new URL("https://a.example/"),
+      document: fakeRoot(() => [], () => [element]),
+      HTMLElement,
+      chrome: {}, // No chrome.dom.
+      performance: { now: () => 0 },
+    };
+    vm.createContext(context);
+    vm.runInContext(readScript("detect.js"), context, { filename: "detect.js" });
+    return context.cueBlindDetect(true).signals.passwordInputPresent;
+  };
+  assert.strictEqual(run(new HTMLElement(closed)), true);
+  assert.strictEqual(run(new HTMLElement(null)), false);
+}
+
+async function testPopupTextFitsEveryBrowser() {
+  for (const [origin, others] of [[FIREFOX_ORIGIN, /Chrome|chrome:/], [undefined, /Chrome|chrome:|Firefox/]]) {
+    const popup = createPopup(popupState({}), origin);
+    await new Promise(setImmediate);
+    const texts = [popup.elements["watch-note"].textContent];
+    popup.userAnswer = null;
+    popup.elements["watch-choice"].checked = true;
+    await popup.elements["watch-choice"].change();
+    texts.push(popup.elements.message.textContent);
+    popup.push(popupState({ error: "extension_outdated" }));
+    texts.push(popup.elements.message.textContent);
+    assert.ok(texts.every((text) => text.length > 0 && !others.test(text)), texts.join(" | "));
+  }
+}
+
+function testMessagesOfOtherVersionsAreUnderstood() {
+  const { validateInboundMessage, validateOutboundMessage } = createHarness().context.CueBlindBackground;
+  const answer = validStatus("req-1");
+  const accepted = (message) => validateInboundMessage(message, "req-1").ok;
+
+  assert.ok(accepted(answer), "program up to 0.11.2");
+  assert.ok(accepted({ ...answer, optional: {} }));
+  assert.ok(accepted({ ...answer, optional: { somethingNew: true, another: 3, name: "value-1" } }), "newer program");
+  // Only there. Anything else is as strict as before.
+  assert.ok(!accepted({ ...answer, somethingNew: true }));
+  const many = Object.fromEntries(Array.from({ length: 17 }, (_, index) => [`n${index}`, 1]));
+  for (const optional of [null, [], "text", { nested: {} }, { list: [] }, { none: null }, { text: "two words" }, { "bad name": 1 }, many]) {
+    assert.ok(!accepted({ ...answer, optional }), JSON.stringify(optional));
+    assert.ok(!validateOutboundMessage({ schemaVersion: 2, type: "protection.query", requestId: "req-1", optional }));
+  }
+
+  // Another protocol: the user learns which side is behind.
+  const refusal = (schemaVersion, requestId = "req-1") =>
+    ({ schemaVersion, type: "protocol.error", requestId, code: "unsupported_protocol_version", message: `Current version is ${schemaVersion}.` });
+  assertJsonEqual(validateInboundMessage(refusal(3), "req-1"), { ok: false, error: "extension_outdated" });
+  assertJsonEqual(validateInboundMessage(refusal(3, null), "req-1"), { ok: false, error: "extension_outdated" });
+  assertJsonEqual(validateInboundMessage(refusal(1), "req-1"), { ok: false, error: "program_outdated" });
+  assert.strictEqual(validateInboundMessage(refusal(3, "req-2"), "req-1").error, "invalid_inbound_message");
+  assert.strictEqual(validateInboundMessage({ ...answer, schemaVersion: 3 }, "req-1").error, "invalid_inbound_message");
+}
+
+async function testPopupTellsThatAnUpdateIsWaiting() {
+  const WAITING = "브라우저 확장 업데이트 대기 중입니다.";
+  const working = await openPopup({ responseAgeMs: 0, response: { ...PROTECTED, details: [...PROTECTED.details, "extension_update_required"] } });
+  assert.ok(working.elements.notice.textContent.startsWith(WAITING), "told by a program that still understands it");
+  assert.strictEqual(working.elements.overall.textContent, "보호 중 (확인됨)", "what is confirmed stays confirmed");
+  const stopped = await openPopup({ connection: "disconnected", error: "extension_outdated" });
+  assert.ok(stopped.elements.message.textContent.startsWith(WAITING), "told when it does not");
+  const program = await openPopup({ connection: "disconnected", error: "program_outdated" });
+  assert.ok(program.elements.message.textContent.includes("CueBlind 창에서 업데이트"), program.elements.message.textContent);
+}
+
 async function testHostNameOutsideTheContractIsReportedWithoutIt() {
   // Browsers open such names, but Contracts v1 accepts no underscore.
   const h = createHarness();
@@ -1585,6 +1711,7 @@ async function testHostNameOutsideTheContractIsReportedWithoutIt() {
   const native = h.lastPort;
   assert.strictEqual(native?.posted.length, 1, "the page is protected");
   assertJsonEqual({ ...native.posted[0], requestId: "" }, {
+    optional: TOLD_VERSION,
     schemaVersion: 2,
     type: "sensitive_context.detected",
     requestId: "",
@@ -1764,7 +1891,7 @@ async function testPopupWatchSwitchFollowsChrome() {
   popup.userAnswer = null;
   await click();
   assert.strictEqual(choice.checked, false);
-  assert.ok(popup.elements.message.textContent.includes("새로고침"), "an older loaded version is explained");
+  assert.ok(popup.elements.message.textContent.includes("껐다 켠"), "an older loaded version is explained");
 }
 
 async function testStateReportsResponseAge() {
@@ -1874,6 +2001,11 @@ const tests = [
   ["DetectionCoversLoginSignUpAndPayment", testDetectionCoversLoginSignUpAndPayment],
   ["RevealedPasswordIsStillAPassword", testRevealedPasswordIsStillAPassword],
   ["ExtensionReloadsAfterAnUpdate", testExtensionReloadsAfterAnUpdate],
+  ["FirefoxWorksWithAndWithoutGetContexts", testFirefoxWorksWithAndWithoutGetContexts],
+  ["FirefoxFindsFieldsInClosedShadowRoots", testFirefoxFindsFieldsInClosedShadowRoots],
+  ["PopupTextFitsEveryBrowser", testPopupTextFitsEveryBrowser],
+  ["MessagesOfOtherVersionsAreUnderstood", testMessagesOfOtherVersionsAreUnderstood],
+  ["PopupTellsThatAnUpdateIsWaiting", testPopupTellsThatAnUpdateIsWaiting],
   ["HostNameOutsideTheContractIsReportedWithoutIt", testHostNameOutsideTheContractIsReportedWithoutIt],
   ["PageWatchReportsOnlyVisibleLogin", testPageWatchReportsOnlyVisibleLogin],
   ["PopupWatchSwitchFollowsChrome", testPopupWatchSwitchFollowsChrome],

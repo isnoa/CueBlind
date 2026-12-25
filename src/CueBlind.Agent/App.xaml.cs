@@ -31,6 +31,13 @@ public partial class App : Application
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
 
+        if (e.Args.Contains(InstalledBrowsers.GuideArgument, StringComparer.Ordinal))
+        {
+            // Another CueBlind may be running, and this one needs nothing from it.
+            Shutdown(InstalledBrowsers.OpenGuide() ? 0 : 1);
+            return;
+        }
+
         try
         {
             SingleInstanceGuard guard = SingleInstanceGuard.CreateForCurrentUser();

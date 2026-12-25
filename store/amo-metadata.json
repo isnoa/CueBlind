@@ -1,0 +1,28 @@
+{
+  "categories": [
+    "privacy-security"
+  ],
+  "default_locale": "ko",
+  "homepage": {
+    "ko": "https://github.com/isnoa/CueBlind"
+  },
+  "support_url": {
+    "ko": "https://github.com/isnoa/CueBlind/issues"
+  },
+  "name": {
+    "ko": "CueBlind",
+    "en-US": "CueBlind"
+  },
+  "summary": {
+    "ko": "방송 중 로그인·가입·결제 페이지가 열리면 OBS의 카메라, 화면, 마이크를 막아 입력한 내용을 짐작할 단서가 나가지 않게 합니다. Windows용 CueBlind와 함께 씁니다.",
+    "en-US": "Hides camera and screen and mutes the microphone in OBS while a login, sign-up or payment page is open, so that a live stream gives no clues to what you type. Needs CueBlind for Windows."
+  },
+  "description": {
+    "ko": "키보드 소리, 손의 움직임, 화면의 글자는 무엇을 입력했는지 짐작할 단서가 됩니다. CueBlind는 방송 중에 로그인, 회원가입, 결제, 인증번호 페이지가 열리면 OBS의 카메라와 화면, 마이크를 막고, 페이지를 나가면 되돌립니다.\n\n이 확장 프로그램만으로는 작동하지 않습니다. Windows용 CueBlind를 먼저 설치하세요: https://github.com/isnoa/CueBlind/releases/latest\n\n읽지 않는 것: 비밀번호, 카드 번호, 누른 키, 페이지 내용.\n같은 PC의 CueBlind에만 알리는 것: 사이트 주소의 앞부분(예: https://example.com)과 로그인·결제 입력칸이 있는지 여부. 인터넷으로는 보내지 않습니다.\n\n모든 로그인 페이지를 찾아내지는 못합니다. 입력하기 전에 보호가 켜졌는지 확인하세요.\n\n소스 코드(GPL-3.0): https://github.com/isnoa/CueBlind",
+    "en-US": "The sound of a keyboard, the movement of hands and text on the screen are clues to what is typed. While a login, sign-up, payment or one-time code page is open, CueBlind hides camera and screen and mutes the microphone in OBS, and undoes it when you leave the page.\n\nThis extension does nothing on its own. Install CueBlind for Windows first: https://github.com/isnoa/CueBlind/releases/latest\n\nNever read: passwords, card numbers, keystrokes, page content.\nTold only to CueBlind on the same PC: the first part of the address (for example https://example.com) and whether there is a login or payment field. Nothing is sent over the internet.\n\nIt cannot find every login page. Check that protection is on before you type.\n\nSource code (GPL-3.0): https://github.com/isnoa/CueBlind"
+  },
+  "version": {
+    "license": "GPL-3.0-only",
+    "approval_notes": "CueBlind keeps clues to what a streamer types out of a live stream. When a page with a login, sign-up or payment form is visible, the extension tells the CueBlind program on the same Windows PC, which then hides the camera and screen capture and mutes the microphone in OBS Studio.\n\nSOURCE: GPL-3.0, https://github.com/isnoa/CueBlind (folder src/CueBlind.Browser). The JavaScript, HTML and CSS files in this package are the files of the repository, byte for byte: not minified, not bundled, not generated, no libraries. Only manifest.json is made from the Chrome manifest, by scripts/build-firefox-extension.ps1.\n\nNATIVE MESSAGING: The extension talks only to the native host \"com.cueblind.native_host\", which is installed by the CueBlind setup (https://github.com/isnoa/CueBlind/releases). It makes no network requests. Sent to the host: the origin of the visible page (for example https://example.com, never path, query or fragment), three booleans (address looks like a login page / a password field exists / another login or payment field exists), what the user switched in the popup, and the version of the extension. Because Mozilla's guidelines ask to declare data sent to native applications, the manifest declares browsingActivity. The program does not store or forward it.\n\nNOT READ: values of form fields, passwords, card numbers, keystrokes, page content, cookies.\n\nPERMISSIONS: nativeMessaging as above. scripting registers detect.js and page-watch.js. activeTab is for the button \"현재 페이지 확인\" (check this page) in the popup. Access to all sites is optional and is requested only when the user turns on automatic protection in the popup, because a login page can be on any site.\n\nHOW TO TEST: Install OBS Studio 28 or later and CueBlind on Windows 11, and save the \"OBS 설정\" (OBS settings) once. Open the popup, turn on \"로그인·결제 페이지 자동 보호\" (automatic protection) and allow access. Open any login page: the popup shows \"보호 중 (확인됨)\" (protected, confirmed) and the camera disappears in OBS. Without the program the popup says that it cannot connect to CueBlind; nothing else happens."
+  }
+}

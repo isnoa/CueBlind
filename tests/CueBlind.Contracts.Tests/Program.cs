@@ -31,6 +31,7 @@ internal static class Program
             (nameof(Ipc_StrictTextAndDepthValidation), Ipc_StrictTextAndDepthValidation),
             (nameof(Ipc_UnknownMessageTypeRejected), Ipc_UnknownMessageTypeRejected),
             (nameof(Ipc_ProtocolVersionMismatchRejected), Ipc_ProtocolVersionMismatchRejected),
+            (nameof(Ipc_UnderstandsOtherVersionsOfTheExtension), Ipc_UnderstandsOtherVersionsOfTheExtension),
             (nameof(Ipc_MessageSizeLimitExceeded), Ipc_MessageSizeLimitExceeded),
             (nameof(Ipc_RequestIdValidation), Ipc_RequestIdValidation),
             (nameof(Ipc_RejectsUnknownAndForbiddenFields), Ipc_RejectsUnknownAndForbiddenFields),
@@ -668,6 +669,61 @@ internal static class Program
             ProtocolErrorCode.UnsupportedProtocolVersion,
             ProtocolCodec.Parse(negativeVersion).Error!.Code,
             "integer version other than current is unsupported");
+    }
+
+    private static void Ipc_UnderstandsOtherVersionsOfTheExtension()
+    {
+        // Exactly as the extension 0.11.2 sends them. Its copy in a store may be older than the program.
+        string[] released =
+        [
+            """{"schemaVersion":2,"type":"protection.query","requestId":"req_1"}""",
+            """{"schemaVersion":2,"type":"protection.set","requestId":"req_1","target":"obs_camera","cameraProtection":true,"screenProtection":false,"audioProtection":false,"source":"user_action"}""",
+            """{"schemaVersion":2,"type":"sensitive_context.detected","requestId":"req_1","origin":"https://example.com","signals":{"urlKeywordMatched":true,"passwordInputPresent":true,"authFormHintPresent":false},"confidence":"high"}""",
+        ];
+        foreach (string json in released)
+        {
+            ProtocolMessage old = ProtocolCodec.Parse(json).Message!;
+            AssertEqual(null, old.ExtensionVersion, "tells no version");
+            AssertEqual(json, Encoding.UTF8.GetString(ProtocolCodec.Serialize(old)), "passed on without change");
+
+            // Newer ones may add to "optional" what this program does not know. It is dropped, not passed on.
+            string Add(string optional) => json[..^1] + ",\"optional\":" + optional + "}";
+            ProtocolMessage current = ProtocolCodec.Parse(
+                Add("""{"extensionVersion":"1.2.3","somethingNew":true,"another":5,"name":"value-1"}""")).Message!;
+            AssertEqual("1.2.3", current.ExtensionVersion, "version read");
+            AssertEqual(
+                Add("""{"extensionVersion":"1.2.3"}"""),
+                Encoding.UTF8.GetString(ProtocolCodec.Serialize(current)),
+                "only what is known is passed on");
+            AssertTrue(ProtocolCodec.Parse(Add("{}")).IsSuccess, "nothing in it");
+
+            foreach (string optional in new[]
+            {
+                "null", "[]", "\"text\"", """{"nested":{}}""", """{"list":[1]}""", """{"none":null}""", """{"text":"two words"}""",
+                """{"bad name":1}""", """{"a":1,"a":2}""", """{"extensionVersion":3}""", """{"extensionVersion":"1.2"}""",
+                """{"extensionVersion":"1.2.x"}""", """{"extensionVersion":"1.2.3.4"}""",
+                "{" + string.Join(',', Enumerable.Range(0, ProtocolConstants.MaxOptionalCount + 1).Select(index => $"\"n{index}\":1")) + "}",
+            })
+            {
+                AssertEqual(ProtocolErrorCode.InvalidSchema, ProtocolCodec.Parse(Add(optional)).Error!.Code, optional);
+            }
+
+            AssertEqual(
+                ProtocolErrorCode.ForbiddenContent,
+                ProtocolCodec.Parse(Add("""{"password":"secret"}""")).Error!.Code,
+                "forbidden here too");
+            AssertEqual(
+                ProtocolErrorCode.InvalidSchema,
+                ProtocolCodec.Parse(json[..^1] + ",\"somethingNew\":true}").Error!.Code,
+                "nowhere else");
+        }
+
+        AssertTrue(!ExtensionCompatibility.IsOutdated(null), "the released extension still works");
+        AssertTrue(!ExtensionCompatibility.IsOutdated("0.12.0"), "newer");
+        AssertTrue(ExtensionCompatibility.IsOutdated(null, "0.12.0"), "told no version, so it is an old one");
+        AssertTrue(ExtensionCompatibility.IsOutdated("0.9.10", "0.10.0"), "numbers, not text");
+        AssertTrue(!ExtensionCompatibility.IsOutdated("0.10.0", "0.10.0"), "same");
+        AssertTrue(ExtensionCompatibility.IsValidVersion(ProtocolConstants.MinExtensionVersion), "read by the store script");
     }
 
     private static void Ipc_MessageSizeLimitExceeded()

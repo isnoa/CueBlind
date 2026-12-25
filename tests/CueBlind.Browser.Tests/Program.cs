@@ -1,5 +1,8 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -26,6 +29,8 @@ internal static class Program
             (nameof(NativeHostManifestTemplate_UsesPlaceholderAndExactExtensionOrigin), NativeHostManifestTemplate_UsesPlaceholderAndExactExtensionOrigin),
             (nameof(InstallScripts_UseHkcuRegistryAndGenerateValidManifest), InstallScripts_UseHkcuRegistryAndGenerateValidManifest),
             (nameof(Installer_RegistersTheHostOfItsOwnFolder), Installer_RegistersTheHostOfItsOwnFolder),
+            (nameof(FirefoxPackage_DiffersFromChromeOnlyInTheManifest), FirefoxPackage_DiffersFromChromeOnlyInTheManifest),
+            (nameof(StoreCheck_ComparesTheApprovedVersion), StoreCheck_ComparesTheApprovedVersion),
             (nameof(BackgroundBehavior_PassesNodeHarness), BackgroundBehavior_PassesNodeHarness),
             (nameof(NativeHostProcess_RejectsWrongOriginAndKeepsStdoutProtocolOnly), NativeHostProcess_RejectsWrongOriginAndKeepsStdoutProtocolOnly),
             (nameof(NativeHostProcess_AnswersAgentUnavailableWithVerifiedFrame), NativeHostProcess_AnswersAgentUnavailableWithVerifiedFrame),
@@ -192,6 +197,28 @@ internal static class Program
             "exact origin only");
 
         string script = File.ReadAllText(Path.Combine(RepoRoot, "installer", "CueBlind.iss"));
+        AssertTrue(
+            script.Contains($"ValueData: \"{{app}}\\{CallerOriginValidator.FirefoxManifestFileName}\"", StringComparison.Ordinal),
+            "Firefox gets exactly the path that the NativeHost accepts");
+        string[] keys = [.. Regex.Matches(script, "#define (?:Firefox|Edge)?HostsKey \"([^\"]+)\"").Select(match => match.Groups[1].Value)];
+        AssertTrue(
+            keys.Length == 6 && keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() == 6,
+            "a key of its own for each browser, also for a test installation");
+        foreach (string key in new[] { @"Software\Google\Chrome", @"Software\Microsoft\Edge", @"Software\Mozilla" })
+        {
+            AssertTrue(keys.Contains(key + @"\NativeMessagingHosts"), key);
+        }
+
+        AssertEqual(3, Regex.Count(script, @"(?m)^Root: HKCU; Subkey: ""\{#\w*HostsKey\}\\com\.cueblind\.native_host"".*uninsdeletekey"), "written and removed for each");
+        AssertTrue(script.Contains("HostKeyCount = 3;", StringComparison.Ordinal), "each is free of the host during an update");
+
+        // The guide knows every browser that CueBlind can suggest.
+        string guide = File.ReadAllText(Path.Combine(RepoRoot, "installer", "browser-guide.html"));
+        string browsers = File.ReadAllText(Path.Combine(RepoRoot, "src", "CueBlind.Agent", "Services", "InstalledBrowsers.cs"));
+        string[] ids = [.. Regex.Matches(browsers, "new\\(\"(\\w+)\", ").Select(match => match.Groups[1].Value)];
+        AssertEqual(7, ids.Length, "browsers");
+        AssertTrue(ids.All(id => Regex.IsMatch(guide, $@"(?m)^    {id}: \{{")), "all in the guide");
+        AssertTrue(guide.Contains(@"%LOCALAPPDATA%\Programs\CueBlind", StringComparison.Ordinal), "the setup writes the real folder here");
         AssertTrue(script.Contains("PrivilegesRequired=lowest", StringComparison.Ordinal), "no administrator rights");
         AssertTrue(!script.Contains("HKLM", StringComparison.Ordinal), "current user only");
         return Task.CompletedTask;
@@ -210,6 +237,11 @@ internal static class Program
         AssertTrue(installScript.Contains("GenerateOnly", StringComparison.Ordinal), "install supports registry-free generation");
         AssertTrue(uninstallScript.Contains("Remove-Item", StringComparison.Ordinal), "uninstall removes registration");
         AssertTrue(uninstallScript.Contains("HKCU:\\Software\\Google\\Chrome\\NativeMessagingHosts", StringComparison.Ordinal), "uninstall targets HKCU registry root");
+        foreach (string script in new[] { installScript, uninstallScript })
+        {
+            AssertTrue(script.Contains("HKCU:\\Software\\Mozilla\\NativeMessagingHosts", StringComparison.Ordinal), "Firefox has a key of its own");
+            AssertTrue(script.Contains("HKCU:\\Software\\Microsoft\\Edge\\NativeMessagingHosts", StringComparison.Ordinal), "so has Edge");
+        }
 
         string workspace = Path.Combine(
             Path.GetTempPath(),
@@ -252,6 +284,15 @@ internal static class Program
                 .ToArray();
             AssertTrue(origins.SequenceEqual([ExpectedOrigin]), "generated manifest uses exact origin only");
             AssertTrue(result.StandardOutput.Contains("HKCU registry was not modified", StringComparison.Ordinal), "GenerateOnly does not touch registry");
+
+            using JsonDocument firefox = JsonDocument.Parse(
+                File.ReadAllText(Path.Combine(workspace, CallerOriginValidator.FirefoxManifestFileName)));
+            AssertEqual(Path.GetFullPath(fakeNativeHost), firefox.RootElement.GetProperty("path").GetString(), "path for Firefox");
+            AssertTrue(!firefox.RootElement.TryGetProperty("allowed_origins", out _), "no Chrome entry for Firefox");
+            AssertTrue(
+                firefox.RootElement.GetProperty("allowed_extensions").EnumerateArray().Select(element => element.GetString())
+                    .SequenceEqual([CallerOriginValidator.AllowedFirefoxAddonId]),
+                "exact add-on ID only");
         }
         finally
         {
@@ -263,6 +304,128 @@ internal static class Program
             {
             }
         }
+    }
+
+    private static async Task FirefoxPackage_DiffersFromChromeOnlyInTheManifest()
+    {
+        string workspace = Path.Combine(Path.GetTempPath(), "CueBlind-Browser-Tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(workspace);
+        try
+        {
+            ProcessResult result = await RunProcessAsync(
+                "powershell.exe",
+                [
+                    "-NoProfile",
+                    "-ExecutionPolicy", "Bypass",
+                    "-File", Path.Combine(RepoRoot, "scripts", "build-firefox-extension.ps1"),
+                    "-OutputDirectory", workspace,
+                ],
+                TimeSpan.FromSeconds(30));
+            AssertEqual(0, result.ExitCode, "package built: " + result.StandardError);
+
+            string folder = Path.Combine(workspace, "firefox");
+            using JsonDocument chrome = JsonDocument.Parse(File.ReadAllText(Path.Combine(BrowserDirectory, "manifest.json")));
+            using JsonDocument firefox = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "manifest.json")));
+            JsonElement root = firefox.RootElement;
+            JsonElement gecko = root.GetProperty("browser_specific_settings").GetProperty("gecko");
+            AssertEqual(CallerOriginValidator.AllowedFirefoxAddonId, gecko.GetProperty("id").GetString(), "the NativeHost accepts this add-on");
+            AssertEqual("140.0", gecko.GetProperty("strict_min_version").GetString(), "asks for the consent below");
+            AssertEqual(
+                "browsingActivity",
+                gecko.GetProperty("data_collection_permissions").GetProperty("required").EnumerateArray().Single().GetString(),
+                "told before the installation that the address of a login page goes to CueBlind");
+            AssertEqual("""["service-worker.js"]""", Compact(root.GetProperty("background").GetProperty("scripts")), "background script");
+            AssertEqual(1, root.GetProperty("background").EnumerateObject().Count(), "no service worker in Firefox");
+
+            string[] own = ["background", "browser_specific_settings"];
+            string[] chromeOnly = ["background", "key", "minimum_chrome_version"];
+            AssertEqual(
+                string.Join('\n', chrome.RootElement.EnumerateObject().Where(entry => !chromeOnly.Contains(entry.Name)).Select(entry => entry.Name + Compact(entry.Value))),
+                string.Join('\n', root.EnumerateObject().Where(entry => !own.Contains(entry.Name)).Select(entry => entry.Name + Compact(entry.Value))),
+                "everything else is the same");
+
+            string[] files = [.. Directory.GetFiles(BrowserDirectory, "*", SearchOption.AllDirectories)
+                .Select(file => Path.GetRelativePath(BrowserDirectory, file).Replace('\\', '/')).Order(StringComparer.Ordinal)];
+            using ZipArchive package = ZipFile.OpenRead(Directory.GetFiles(workspace, "CueBlind-Firefox-*.zip").Single());
+            AssertEqual(
+                string.Join(',', files),
+                string.Join(',', package.Entries.Select(entry => entry.FullName).Order(StringComparer.Ordinal)),
+                "files of the package");
+            foreach (string file in files.Where(file => file != "manifest.json"))
+            {
+                AssertTrue(
+                    File.ReadAllBytes(Path.Combine(BrowserDirectory, file)).SequenceEqual(File.ReadAllBytes(Path.Combine(folder, file))),
+                    $"{file} is the same code");
+            }
+        }
+        finally
+        {
+            Directory.Delete(workspace, recursive: true);
+        }
+
+        static string Compact(JsonElement element) => JsonSerializer.Serialize(element);
+    }
+
+    private static async Task StoreCheck_ComparesTheApprovedVersion()
+    {
+        // Stands in for addons.mozilla.org.
+        int port;
+        using (var free = new TcpListener(IPAddress.Loopback, 0))
+        {
+            free.Start();
+            port = ((IPEndPoint)free.LocalEndpoint).Port;
+        }
+
+        using var store = new HttpListener();
+        store.Prefixes.Add($"http://127.0.0.1:{port}/");
+        store.Start();
+        (int Status, string Body) answer = (0, "");
+        string? asked = null;
+        _ = Task.Run(async () =>
+        {
+            while (store.IsListening)
+            {
+                HttpListenerContext context = await store.GetContextAsync();
+                asked = context.Request.Url!.AbsolutePath;
+                context.Response.StatusCode = answer.Status;
+                context.Response.ContentType = "application/json";
+                await context.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(answer.Body));
+                context.Response.Close();
+            }
+        });
+
+        foreach ((int status, string body, string? minimum, int expected) in new (int, string, string?, int)[]
+        {
+            (200, """{"current_version":{"version":"0.12.0"}}""", "0.12.0", 0),
+            (200, """{"current_version":{"version":"0.12.0"}}""", "0.9.10", 0),
+            (200, """{"current_version":{"version":"0.12.0"}}""", null, 0),
+            (200, """{"current_version":{"version":"0.12.0"}}""", "0.12.1", 1),
+            (401, "{}", null, 1),
+            (404, "{}", null, 1),
+            (503, "{}", null, 2),
+            (200, "{}", null, 2),
+        })
+        {
+            answer = (status, body);
+            ProcessResult result = await RunProcessAsync(
+                "powershell.exe",
+                [
+                    "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-File", Path.Combine(RepoRoot, "scripts", "check-firefox-store.ps1"),
+                    "-Api", $"http://127.0.0.1:{port}/api/",
+                    .. minimum is null ? Array.Empty<string>() : ["-Minimum", minimum],
+                ],
+                TimeSpan.FromSeconds(30));
+            AssertEqual(expected, result.ExitCode, $"{status} {body} for {minimum}: {result.StandardOutput}{result.StandardError}");
+        }
+
+        AssertEqual("/api/" + CallerOriginValidator.AllowedFirefoxAddonId + "/", Uri.UnescapeDataString(asked!), "asked for this add-on");
+        store.Stop();
+
+        using JsonDocument listing = JsonDocument.Parse(File.ReadAllText(Path.Combine(RepoRoot, "store", "amo-metadata.json")));
+        AssertTrue(
+            listing.RootElement.GetProperty("summary").EnumerateObject().All(text => text.Value.GetString()!.Length <= 250),
+            "Mozilla accepts at most 250 characters");
     }
 
     private static async Task BackgroundBehavior_PassesNodeHarness()
@@ -280,7 +443,7 @@ internal static class Program
         }
 
         AssertEqual(0, result.ExitCode, "Node behavior harness passed");
-        AssertTrue(result.StandardOutput.Contains("36 passed, 0 failed", StringComparison.Ordinal), "all browser behavior cases passed");
+        AssertTrue(result.StandardOutput.Contains("41 passed, 0 failed", StringComparison.Ordinal), "all browser behavior cases passed");
     }
 
     private static async Task NativeHostProcess_RejectsWrongOriginAndKeepsStdoutProtocolOnly()
@@ -295,6 +458,20 @@ internal static class Program
         AssertEqual(string.Empty, result.StandardOutput, "wrong origin writes nothing to stdout");
         AssertTrue(result.StandardError.Contains("caller origin rejected", StringComparison.Ordinal), "origin rejection is fixed diagnostic");
         AssertTrue(!result.StandardError.Contains("wrong-extension-id", StringComparison.Ordinal), "stderr does not echo untrusted origin");
+
+        // Firefox: the manifest next to the host opens the connection, any other one does not.
+        string installed = Path.Combine(Path.GetDirectoryName(nativeHostDll)!, CallerOriginValidator.FirefoxManifestFileName);
+        string other = Path.Combine(Path.GetTempPath(), CallerOriginValidator.FirefoxManifestFileName);
+        foreach ((string manifest, int expected) in new[] { (installed, HostExitCode.Success), (other, HostExitCode.CallerOriginRejected) })
+        {
+            ProcessResult firefox = await RunProcessAsync(
+                "dotnet",
+                [nativeHostDll, manifest, CallerOriginValidator.AllowedFirefoxAddonId],
+                TimeSpan.FromSeconds(10),
+                standardInput: string.Empty);
+            AssertEqual(expected, firefox.ExitCode, "Firefox caller");
+            AssertEqual(string.Empty, firefox.StandardOutput, "nothing on stdout");
+        }
     }
 
     private static async Task NativeHostProcess_AnswersAgentUnavailableWithVerifiedFrame()

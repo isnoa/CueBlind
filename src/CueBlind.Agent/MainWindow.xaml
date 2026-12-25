@@ -68,6 +68,12 @@
                 Content="단축키·자동 보호"
                 Tag="{Binding ControlText}" />
 
+        <Button x:Name="BrowserGuideButton"
+                Style="{StaticResource Row}"
+                Click="OnOpenBrowserGuide"
+                Content="브라우저 연결"
+                Tag="{Binding BrowserText}" />
+
         <TextBlock Margin="4,8,4,0" Style="{StaticResource Hint}" Text="{Binding RuntimeScopeText}" />
         <TextBlock x:Name="VersionLine" Margin="4,8,4,0" Style="{StaticResource Hint}" DataContext="{Binding Update}">
             <Run Text="{Binding VersionText, Mode=OneWay}" />

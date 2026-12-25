@@ -33,6 +33,7 @@ internal static class ControlTests
         yield return (nameof(Automatic_ProtectsTheNextSite), Automatic_ProtectsTheNextSite);
         yield return (nameof(Automatic_EndsWhileAGameHidesChrome), Automatic_EndsWhileAGameHidesChrome);
         yield return (nameof(BrowserCover_NeedsAWindowThatHidesAll), BrowserCover_NeedsAWindowThatHidesAll);
+        yield return (nameof(Browsers_AreFoundAndSuggested), Browsers_AreFoundAndSuggested);
         yield return (nameof(Automatic_EndsWhenTheReportsStop), Automatic_EndsWhenTheReportsStop);
         yield return (nameof(Automatic_IsRememberedAfterARestart), Automatic_IsRememberedAfterARestart);
         yield return (nameof(Automatic_ReleaseWaitsForObs), Automatic_ReleaseWaitsForObs);
@@ -420,8 +421,51 @@ internal static class ControlTests
         Check(false, "a window without a frame that does not fill the monitor", Game(new Rect(0, 0, 1920, 1000)), Chrome(small));
         Check(false, "a program that hides only a part", Program(new Rect(0, 0, 900, 1080)), Chrome(small));
         Check(false, "no Chrome window", Game(one));
+        Check(false, "Firefox next to the game, Chrome behind it", Chrome(new Rect(2000, 100, 900, 700)), Game(one), Chrome(small));
+
+        // Firefox counts only when its extension has started the host.
+        (uint, uint, string)[] processes =
+        [
+            (10, 1, "firefox.exe"), (11, 10, "firefox.exe"), (12, 1, "firefox.exe"), (20, 1, "chrome.exe"),
+            (30, 20, "CueBlind.NativeHost.exe"), (31, 12, "cueblind.nativehost.exe"),
+        ];
+        AssertTrue(!BrowserCover.HasStartedNativeHost(processes, 10), "Firefox is open without the extension");
+        AssertTrue(BrowserCover.HasStartedNativeHost(processes, 12), "another Firefox with it");
+        AssertTrue(BrowserCover.HasStartedNativeHost([], 10), "in doubt it may show a page");
+        AssertTrue(
+            BrowserCover.HasStartedNativeHost([.. processes, (40, 1, "whale.exe"), (41, 40, "cmd.exe"), (42, 41, "CueBlind.NativeHost.exe")], 40),
+            "older Chromium starts it through a command prompt");
 
         BrowserCover.IsBrowserCovered(); // Works with the windows of this computer.
+        return Task.CompletedTask;
+    }
+
+    private static Task Browsers_AreFoundAndSuggested()
+    {
+        const string Edge = @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+        const string Firefox = @"C:\Program Files\Mozilla Firefox\firefox.exe";
+        const string Whale = @"C:\Program Files\Naver\Naver Whale\Application\whale.exe";
+        const string Opera = @"C:\Users\someone\AppData\Local\Programs\Opera\Launcher.exe";
+        string Ids(string?[] commands, string? standard, Func<string, bool>? exists = null) => string.Join(
+            ',', InstalledBrowsers.Find(commands, standard, exists ?? (_ => true)).Select(found => found.Browser.Id));
+
+        string?[] commands = [$"\"{Firefox}\"", $"\"{Edge}\"", $"\"{Whale}\"", $"\"{Edge}\"", @"C:\Program Files\Internet Explorer\iexplore.exe", null, ""];
+        AssertEqual("edge,whale,firefox", Ids(commands, null), "each once, others left out");
+        AssertEqual("whale,edge,firefox", Ids(commands, $"\"{Whale}\" -- \"%1\""), "the default browser first");
+        AssertEqual("edge,whale,firefox", Ids(commands, @"C:\Tools\reader.exe %1"), "a default browser without support");
+        AssertEqual("firefox", Ids([], $"\"{Firefox}\" -osint -url \"%1\""), "only known as the default browser");
+        AssertEqual("edge,firefox", Ids(commands, $"\"{Whale}\"", path => path != Whale), "left in the registry after it was removed");
+        AssertEqual("opera", Ids([$"\"{Opera}\"", @"C:\Games\Launcher.exe"], null), "launcher of Opera, not of a game");
+        AssertEqual("", Ids(["firefox.exe", "\"", "\"\"", "\"C:\\Temp\\firefox.exe.bat\""], null), "nothing that is not clearly the program");
+
+        var found = InstalledBrowsers.Find(commands, $"\"{Firefox}\"", _ => true);
+        AssertEqual(
+            "file:///C:/Program%20Files/CueBlind/browser-guide.html#browser=firefox&installed=firefox,edge,whale",
+            InstalledBrowsers.GetGuideAddress(@"C:\Program Files\CueBlind\browser-guide.html", found),
+            "the guide opens with the suggestion");
+        AssertEqual("file:///C:/a/browser-guide.html", InstalledBrowsers.GetGuideAddress(@"C:\a\browser-guide.html", []), "nothing found");
+
+        InstalledBrowsers.Find(); // Works with the browsers of this computer.
         return Task.CompletedTask;
     }
 

@@ -23,6 +23,13 @@ const STATE_TONES = Object.freeze({
   attention_required: "warn",
 });
 
+const IN_FIREFOX = chrome.runtime.getURL("").startsWith("moz-extension:");
+// Edge, Whale and the others have the same page under an address of their own.
+const RELOAD_HINT = IN_FIREFOX
+  ? "새 버전이 스토어 심사를 통과하면 저절로 바뀝니다."
+  : "브라우저의 확장 프로그램 화면에서 CueBlind를 새로고침해 주세요.";
+const UPDATE_WAITING = `브라우저 확장 업데이트 대기 중입니다. ${RELOAD_HINT} 그때까지는 입력하기 전에 보호가 켜졌는지 확인해 주세요.`;
+
 const ERROR_LABELS = Object.freeze({
   native_host_unavailable: "CueBlind에 연결할 수 없습니다. CueBlind가 설치되어 있는지 확인해 주세요.",
   native_host_timeout: "CueBlind가 제때 응답하지 않았습니다.",
@@ -38,12 +45,14 @@ const ERROR_LABELS = Object.freeze({
   injection_failed: "페이지 검사 스크립트를 실행할 수 없습니다.",
   inspection_unavailable: "페이지 검사를 사용할 수 없습니다.",
   extension_unavailable: "확장 서비스에 연결할 수 없습니다.",
+  extension_outdated: UPDATE_WAITING,
+  program_outdated: "CueBlind 프로그램이 이 확장 프로그램보다 오래되었습니다. CueBlind 창에서 업데이트해 주세요.",
 });
 
 const PROTOCOL_ERROR_LABELS = Object.freeze({
   invalid_schema: "Agent가 요청을 거부했습니다. CueBlind 창의 'OBS 설정'에서 설정을 저장했는지 확인해 주세요.",
   invalid_json: "요청 형식이 올바르지 않습니다.",
-  unsupported_protocol_version: "CueBlind와 확장 프로그램의 버전이 다릅니다. chrome://extensions에서 CueBlind를 새로고침해 주세요.",
+  unsupported_protocol_version: UPDATE_WAITING,
   unknown_message_type: "허용되지 않은 메시지 유형입니다.",
   message_too_large: "메시지 크기가 제한을 초과했습니다.",
   invalid_request_id: "요청 ID가 올바르지 않아 거부되었습니다.",
@@ -143,6 +152,7 @@ const CHANNEL_LABELS = Object.freeze({
   },
 });
 const COMMON_DETAIL_LABELS = Object.freeze({
+  extension_update_required: UPDATE_WAITING,
   obs_not_reachable: "OBS에 연결할 수 없습니다. OBS가 실행 중인지, WebSocket 서버가 켜져 있는지 확인한 뒤 원하는 보호를 켜 주세요.",
   obs_disconnected: "OBS 연결이 끊어졌습니다. OBS가 실행 중인지 확인해 주세요.",
   obs_not_ready: "OBS가 아직 준비되지 않았습니다. 잠시 뒤 다시 켜 주세요.",
@@ -489,7 +499,7 @@ async function applyRequested() {
   }
 }
 
-/** The switch shows what Chrome has granted, not what was clicked. */
+/** The switch shows what the browser has granted, not what was clicked. */
 async function refreshWatchChoice() {
   let granted = false;
   try {
@@ -501,16 +511,16 @@ async function refreshWatchChoice() {
   watchChoice.dataset.tone = granted ? "on" : "off";
   watchNoteElement.textContent = granted
     ? "자동으로 막을 것은 CueBlind 창의 '단축키·자동 보호'에서 고를 수 있습니다."
-    : "켜면 Chrome이 모든 사이트 접근을 허용할지 묻습니다. 로그인·카드 입력칸이 있는지만 확인하고 입력 내용은 읽지 않습니다.";
+    : "켜면 브라우저가 모든 사이트 접근을 허용할지 묻습니다. 로그인·카드 입력칸이 있는지만 확인하고 입력 내용은 읽지 않습니다.";
 }
 
 watchChoice.addEventListener("change", async () => {
   messageElement.textContent = "";
   try {
-    // Chrome asks the user; the service worker starts or stops watching when the access changes.
+    // The browser asks the user; the service worker starts or stops watching when the access changes.
     await (watchChoice.checked ? chrome.permissions.request(SITE_ACCESS) : chrome.permissions.remove(SITE_ACCESS));
   } catch {
-    messageElement.textContent = "설정을 바꾸지 못했습니다. chrome://extensions에서 CueBlind를 새로고침한 뒤 다시 켜 주세요.";
+    messageElement.textContent = "설정을 바꾸지 못했습니다. 브라우저의 확장 프로그램 화면에서 CueBlind를 껐다 켠 뒤 다시 시도해 주세요.";
   }
   await refreshWatchChoice();
 });

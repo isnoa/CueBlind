@@ -1,3 +1,6 @@
+<#
+Registers a built NativeHost for the current user in all supported browsers. BROWSERS.md tells who reads which key.
+#>
 [CmdletBinding()]
 param(
     [string]$NativeHostExe = (Join-Path $PSScriptRoot '..\src\CueBlind.NativeHost\bin\Release\net10.0\CueBlind.NativeHost.exe'),
@@ -10,7 +13,12 @@ $ErrorActionPreference = 'Stop'
 $HostName = 'com.cueblind.native_host'
 $ExtensionId = 'geademnohkliapiojhbpflfchfbnnjpl'
 $AllowedOrigin = "chrome-extension://$ExtensionId/"
-$RegistryKey = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$HostName"
+$ChromiumRegistryKeys = @(
+    "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$HostName" # also Brave, Opera, Vivaldi
+    "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\$HostName"
+)
+$FirefoxAddonId = 'cueblind@isnoa.github.io'
+$FirefoxRegistryKey = "HKCU:\Software\Mozilla\NativeMessagingHosts\$HostName"
 
 $nativeHostFullPath = [System.IO.Path]::GetFullPath($NativeHostExe)
 if (-not (Test-Path -LiteralPath $nativeHostFullPath -PathType Leaf)) {
@@ -32,24 +40,39 @@ if (-not [string]::IsNullOrWhiteSpace($manifestDirectory)) {
     New-Item -ItemType Directory -Path $manifestDirectory -Force | Out-Null
 }
 
-$manifest = [ordered]@{
-    name = $HostName
-    description = 'CueBlind Native Messaging Host'
-    path = $nativeHostFullPath
-    type = 'stdio'
-    allowed_origins = @($AllowedOrigin)
-}
-$json = $manifest | ConvertTo-Json -Depth 4
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText($manifestFullPath, $json + [Environment]::NewLine, $utf8NoBom)
+# The NativeHost accepts Firefox only with this file next to it.
+$firefoxManifestFullPath = Join-Path $nativeHostDirectory "$HostName.firefox.json"
 
-Write-Host "Manifest generated: $manifestFullPath"
+function Write-Manifest([string]$Path, [string]$AllowedKey, [string]$AllowedCaller) {
+    $manifest = [ordered]@{
+        name = $HostName
+        description = 'CueBlind Native Messaging Host'
+        path = $nativeHostFullPath
+        type = 'stdio'
+        $AllowedKey = @($AllowedCaller)
+    }
+    $json = $manifest | ConvertTo-Json -Depth 4
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($Path, $json + [Environment]::NewLine, $utf8NoBom)
+    Write-Host "Manifest generated: $Path"
+}
+
+Write-Manifest $manifestFullPath 'allowed_origins' $AllowedOrigin
+Write-Manifest $firefoxManifestFullPath 'allowed_extensions' $FirefoxAddonId
 if ($GenerateOnly) {
     Write-Host "GenerateOnly specified; HKCU registry was not modified."
     return
 }
 
-New-Item -Path $RegistryKey -Force | Out-Null
-Set-Item -Path $RegistryKey -Value $manifestFullPath
-Write-Host "Registered $HostName at $RegistryKey"
+foreach ($key in $ChromiumRegistryKeys) {
+    New-Item -Path $key -Force | Out-Null
+    Set-Item -Path $key -Value $manifestFullPath
+    Write-Host "Registered $HostName at $key"
+}
+
 Write-Host "Allowed origin: $AllowedOrigin"
+
+New-Item -Path $FirefoxRegistryKey -Force | Out-Null
+Set-Item -Path $FirefoxRegistryKey -Value $firefoxManifestFullPath
+Write-Host "Registered $HostName at $FirefoxRegistryKey"
+Write-Host "Allowed Firefox add-on: $FirefoxAddonId"

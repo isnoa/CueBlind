@@ -31,6 +31,7 @@ internal static partial class Program
             (nameof(NativeMessageFraming_SizeLimitMatchesContractsAndTransport), NativeMessageFraming_SizeLimitMatchesContractsAndTransport),
             (nameof(CallerOrigin_AllowsExactOriginWithOptionalParentWindow), CallerOrigin_AllowsExactOriginWithOptionalParentWindow),
             (nameof(CallerOrigin_RejectsInvalidOriginsAndArguments), CallerOrigin_RejectsInvalidOriginsAndArguments),
+            (nameof(CallerOrigin_AllowsFirefoxOnlyWithTheInstalledManifestAndAddonId), CallerOrigin_AllowsFirefoxOnlyWithTheInstalledManifestAndAddonId),
             (nameof(HostProtocolLoop_ForwardsValidRequestAndWritesResponseFrame), HostProtocolLoop_ForwardsValidRequestAndWritesResponseFrame),
             (nameof(HostProtocolLoop_ReportsOpenPagesAsLeftWhenTheConnectionEnds), HostProtocolLoop_ReportsOpenPagesAsLeftWhenTheConnectionEnds),
             (nameof(HostProtocolLoop_RejectsInvalidMessagesAndContinues), HostProtocolLoop_RejectsInvalidMessagesAndContinues),
@@ -52,6 +53,7 @@ internal static partial class Program
             (nameof(NotConnectedDispatcher_ReturnsAgentUnavailableAndHonorsCancellation), NotConnectedDispatcher_ReturnsAgentUnavailableAndHonorsCancellation),
             (nameof(NativeMessageFraming_PreCancelledTokenDoesNotReadOrWrite), NativeMessageFraming_PreCancelledTokenDoesNotReadOrWrite),
             (nameof(NativeMessageFraming_ReadAndWriteCancellation), NativeMessageFraming_ReadAndWriteCancellation),
+            (nameof(FirefoxManifests_HaveExactAddonIdAndNoWildcard), FirefoxManifests_HaveExactAddonIdAndNoWildcard),
             (nameof(ManifestTemplate_HasExactAllowedOriginAndNoWildcard), ManifestTemplate_HasExactAllowedOriginAndNoWildcard),
             (nameof(PipeNameResolver_BuildsNameFromUserSessionAndVersion), PipeNameResolver_BuildsNameFromUserSessionAndVersion),
             (nameof(PipeNameResolver_RejectsInvalidScopeFailClosed), PipeNameResolver_RejectsInvalidScopeFailClosed),
@@ -282,6 +284,104 @@ internal static partial class Program
         AssertThrows<ArgumentNullException>(
             () => CallerOriginValidator.IsAllowed(null!),
             "null argument list rejected");
+        return Task.CompletedTask;
+    }
+
+    private static Task CallerOrigin_AllowsFirefoxOnlyWithTheInstalledManifestAndAddonId()
+    {
+        const string Folder = @"C:\Users\someone\AppData\Local\Programs\CueBlind";
+        const string Id = CallerOriginValidator.AllowedFirefoxAddonId;
+        const string File = CallerOriginValidator.FirefoxManifestFileName;
+        const string Manifest = Folder + @"\" + File;
+        const string Origin = CallerOriginValidator.AllowedOrigin;
+
+        AssertTrue(CallerOriginValidator.IsAllowed([Manifest, Id], Manifest), "installed manifest and add-on ID");
+        AssertTrue(CallerOriginValidator.IsAllowed([Manifest.ToUpperInvariant(), Id], Manifest), "Windows ignores the case of a path");
+        AssertTrue(
+            CallerOriginValidator.IsAllowed([Path.Combine(AppContext.BaseDirectory, File), Id]),
+            "by default the manifest next to the NativeHost");
+        AssertTrue(CallerOriginValidator.IsAllowed([Origin, "--parent-window=0"], Manifest), "Chrome as before");
+
+        string[][] rejectedArguments =
+        [
+            // Another add-on.
+            [Manifest, "other@example.com"],
+            [Manifest, Id.ToUpperInvariant()],
+            [Manifest, "*"],
+            [Manifest, "*@isnoa.github.io"],
+            [Manifest, Id + " "],
+            [Manifest, ""],
+            [Manifest, null!],
+            // Another manifest.
+            [Folder + @"\com.cueblind.native_host.json", Id],
+            [@"C:\Temp\" + File, Id],
+            [@"D" + Manifest[1..], Id],
+            [Folder, Id],
+            ["*", Id],
+            ["", Id],
+            [null!, Id],
+            // Not the path as it was registered, although some of these lead to the same file.
+            [File, Id],
+            [@".\" + File, Id],
+            [@"C:" + File, Id],
+            [Manifest[2..], Id],
+            [Folder + @"\extension\..\" + File, Id],
+            [Folder + @"\.\" + File, Id],
+            [Folder + @"\\" + File, Id],
+            [Manifest.Replace('\\', '/'), Id],
+            [@"\\?\" + Manifest, Id],
+            [@"\\localhost\C$" + Manifest[2..], Id],
+            [Manifest + ".", Id],
+            [Manifest + " ", Id],
+            [Manifest + "::$DATA", Id],
+            [Manifest + "\0", Id],
+            [Manifest + @"\", Id],
+            ["\"" + Manifest + "\"", Id],
+            ["file:///" + Manifest.Replace('\\', '/'), Id],
+            // Order and number.
+            [Id, Manifest],
+            [Manifest],
+            [Id],
+            [Manifest, Id, "extra"],
+            [Manifest, Id, "--parent-window=0"],
+            [Manifest, Id, Id],
+            // Parts of both browsers.
+            [Origin, Id],
+            [Manifest, Origin],
+            [Manifest, "--parent-window=0"],
+        ];
+        foreach (string[] arguments in rejectedArguments)
+        {
+            AssertTrue(
+                !CallerOriginValidator.IsAllowed(arguments, Manifest),
+                $"arguments should be rejected: [{string.Join(", ", arguments.Select(a => a ?? "<null>"))}]");
+        }
+
+        AssertTrue(!CallerOriginValidator.IsAllowed([Manifest, Id]), "a manifest that is not next to the NativeHost");
+        return Task.CompletedTask;
+    }
+
+    private static Task FirefoxManifests_HaveExactAddonIdAndNoWildcard()
+    {
+        string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        foreach ((string file, string host) in new[]
+        {
+            (Path.Combine("installer", CallerOriginValidator.FirefoxManifestFileName), "CueBlind.NativeHost.exe"),
+            (Path.Combine("src", "CueBlind.NativeHost", "native-messaging", "com.cueblind.native_host.firefox.manifest.template.json"), "__NATIVE_HOST_EXE__"),
+        })
+        {
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(Path.Combine(repoRoot, file)));
+            JsonElement root = document.RootElement;
+            AssertEqual("com.cueblind.native_host", root.GetProperty("name").GetString(), "host name");
+            AssertEqual("stdio", root.GetProperty("type").GetString(), "type");
+            AssertEqual(host, root.GetProperty("path").GetString(), "path");
+            AssertTrue(!root.TryGetProperty("allowed_origins", out _), "nothing for Chrome");
+            AssertTrue(
+                root.GetProperty("allowed_extensions").EnumerateArray().Select(element => element.GetString())
+                    .SequenceEqual([CallerOriginValidator.AllowedFirefoxAddonId]),
+                "exact add-on ID only");
+        }
+
         return Task.CompletedTask;
     }
 

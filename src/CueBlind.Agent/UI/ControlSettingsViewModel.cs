@@ -155,7 +155,7 @@ public sealed class ControlSettingsViewModel : INotifyPropertyChanged
         }
         else if (automatic)
         {
-            text += " Chrome의 CueBlind 팝업에서 '로그인·결제 페이지 자동 보호'도 켜 주세요.";
+            text += " 브라우저의 CueBlind 팝업에서 '로그인·결제 페이지 자동 보호'도 켜 주세요.";
         }
 
         if (StartWithWindows != _autoStart.IsEnabled)

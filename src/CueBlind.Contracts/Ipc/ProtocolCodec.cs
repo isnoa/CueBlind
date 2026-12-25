@@ -8,6 +8,9 @@ namespace CueBlind.Contracts.Ipc;
 
 public static class ProtocolCodec
 {
+    private const string OptionalField = "optional";
+    private const string ExtensionVersionField = "extensionVersion";
+
     private static readonly UTF8Encoding StrictUtf8 = new(
         encoderShouldEmitUTF8Identifier: false,
         throwOnInvalidBytes: true);
@@ -178,6 +181,14 @@ public static class ProtocolCodec
                     throw new ContractValidationException("Unsupported protocol message type.");
             }
 
+            if (message.ExtensionVersion is not null)
+            {
+                writer.WritePropertyName(OptionalField);
+                writer.WriteStartObject();
+                writer.WriteString(ExtensionVersionField, message.ExtensionVersion);
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndObject();
             writer.Flush();
         }
@@ -251,7 +262,14 @@ public static class ProtocolCodec
             return Failure(ProtocolErrorCode.InvalidRequestId);
         }
 
-        return type switch
+        string? extensionVersion = null;
+        if (properties.Remove(OptionalField, out JsonElement optional)
+            && !TryReadOptional(optional, out extensionVersion, out ProtocolErrorCode optionalError))
+        {
+            return Failure(optionalError, requestId);
+        }
+
+        ProtocolParseResult result = type switch
         {
             MessageTypes.SensitiveContextDetected => ParseSensitiveContext(properties, requestId!),
             MessageTypes.ProtectionSet => ParseProtectionSet(properties, requestId!),
@@ -259,6 +277,49 @@ public static class ProtocolCodec
             MessageTypes.ProtectionStatus => ParseProtectionStatus(properties, requestId!),
             _ => Failure(ProtocolErrorCode.UnknownMessageType, requestId),
         };
+        return result.IsSuccess && extensionVersion is not null
+            ? ProtocolParseResult.Success(result.Message! with { ExtensionVersion = extensionVersion })
+            : result;
+    }
+
+    /// <summary>
+    /// Reads what this version knows and drops the rest, so that a newer sender can add something. The entries stay
+    /// short and simple, and what is forbidden elsewhere is forbidden here.
+    /// </summary>
+    private static bool TryReadOptional(JsonElement element, out string? extensionVersion, out ProtocolErrorCode errorCode)
+    {
+        extensionVersion = null;
+        errorCode = ProtocolErrorCode.InvalidSchema;
+        if (element.ValueKind != JsonValueKind.Object
+            || !TryReadProperties(element, out Dictionary<string, JsonElement> entries)
+            || entries.Count > ProtocolConstants.MaxOptionalCount)
+        {
+            return false;
+        }
+
+        foreach ((string name, JsonElement value) in entries)
+        {
+            if (ForbiddenFields.Contains(name))
+            {
+                errorCode = ProtocolErrorCode.ForbiddenContent;
+                return false;
+            }
+
+            if (!ContractGuard.IsValidIdentifier(name)
+                || value.ValueKind is not (JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False)
+                || (value.ValueKind == JsonValueKind.String && !ContractGuard.IsValidIdentifier(value.GetString())))
+            {
+                return false;
+            }
+        }
+
+        if (entries.TryGetValue(ExtensionVersionField, out JsonElement version))
+        {
+            extensionVersion = version.ValueKind == JsonValueKind.String ? version.GetString() : null;
+            return ExtensionCompatibility.IsValidVersion(extensionVersion);
+        }
+
+        return true;
     }
 
     private static ProtocolParseResult ParseSensitiveContext(

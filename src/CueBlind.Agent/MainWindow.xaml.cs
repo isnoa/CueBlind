@@ -1,4 +1,5 @@
 using System.Windows;
+using CueBlind.Agent.Services;
 using CueBlind.Agent.UI;
 
 namespace CueBlind.Agent;
@@ -33,6 +34,19 @@ public partial class MainWindow : Window
     private void OnOpenControlSettings(object sender, RoutedEventArgs e)
     {
         Open(_createControlSettings?.Invoke());
+    }
+
+    private void OnOpenBrowserGuide(object sender, RoutedEventArgs e)
+    {
+        if (!InstalledBrowsers.OpenGuide())
+        {
+            MessageBox.Show(
+                this,
+                "브라우저 연결 안내를 열지 못했습니다. CueBlind를 다시 설치해 주세요.",
+                "CueBlind",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
     }
 
     private async void OnInstallUpdate(object sender, RoutedEventArgs e)

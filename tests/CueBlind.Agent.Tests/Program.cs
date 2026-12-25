@@ -69,6 +69,7 @@ internal static class Program
             (nameof(NamedPipeAgentServer_RejectsInvalidDirectionAndMalformedMessages), NamedPipeAgentServer_RejectsInvalidDirectionAndMalformedMessages),
             (nameof(NamedPipeAgentServer_ProtectionSetUsesPolicyServiceAndProviderStatus), NamedPipeAgentServer_ProtectionSetUsesPolicyServiceAndProviderStatus),
             (nameof(NamedPipeAgentServer_DefaultSettingsRejectProtectionSetAndKeepAllowlistEmpty), NamedPipeAgentServer_DefaultSettingsRejectProtectionSetAndKeepAllowlistEmpty),
+            (nameof(NamedPipeAgentServer_TellsAnOldExtensionToUpdate), NamedPipeAgentServer_TellsAnOldExtensionToUpdate),
             (nameof(NamedPipeAgentServer_RejectsChannelMismatchForRegisteredTarget), NamedPipeAgentServer_RejectsChannelMismatchForRegisteredTarget),
             (nameof(NamedPipeAgentServer_RejectsDuplicateAndSupportsConcurrentConnections), NamedPipeAgentServer_RejectsDuplicateAndSupportsConcurrentConnections),
             (nameof(NamedPipeAgentServer_StopsWithMultipleActiveConnectionsAndRestarts), NamedPipeAgentServer_StopsWithMultipleActiveConnectionsAndRestarts),
@@ -1021,6 +1022,39 @@ internal static class Program
         AssertEqual(SettingsLoadStatus.Missing, store.Load().Status, "rejected request does not create settings");
         AssertTrue(HasPipeRejectionEvent(logger, SafeLogEvents.PipeRequestTargetNotAllowlisted), "empty allowlist logs target_not_allowlisted");
         AssertEqual(1, CountPipeRejectionEvents(logger), "empty allowlist rejection uses only the target_not_allowlisted event");
+    }
+
+    private static async Task NamedPipeAgentServer_TellsAnOldExtensionToUpdate()
+    {
+        using var workspace = new TempWorkspace();
+        (PolicyExecutionService service, _, RecordingLogger logger) =
+            CreatePipePolicyService(Path.Combine(workspace.Path, "settings.json"));
+        foreach ((string minimum, string? version, bool isOutdated) in new (string, string?, bool)[]
+        {
+            (ProtocolConstants.MinExtensionVersion, null, false),
+            (ProtocolConstants.MinExtensionVersion, "0.12.0", false),
+            ("0.13.0", null, true),
+            ("0.13.0", "0.12.9", true),
+            ("0.13.0", "0.13.0", false),
+        })
+        {
+            string pipeName = UniquePipeName();
+            await using var server = new NamedPipeAgentServer(service, logger, pipeName) { MinExtensionVersion = minimum };
+            await server.StartAsync();
+            using NamedPipeClientStream client = await ConnectClientAsync(pipeName);
+            foreach (ProtocolMessage request in new ProtocolMessage[]
+            {
+                ProtectionQueryMessage.Create("req-query"),
+                SensitiveContextDetectedMessage.Create("req-page", new SensitiveContextSignals(true, true, false), "https://example.com"),
+            })
+            {
+                // An answer, not an error: what it reports still counts.
+                var status = (ProtectionStatusMessage)await SendAndReceiveAsync(client, request with { ExtensionVersion = version });
+                AssertEqual(request.RequestId, status.RequestId, "answered");
+                AssertEqual(isOutdated, status.Details.Contains(ExtensionCompatibility.UpdateRequired), $"{version} for {minimum}");
+                AssertEqual(null, status.ExtensionVersion, "extensions up to 0.11.2 refuse unknown fields");
+            }
+        }
     }
 
     private static async Task NamedPipeAgentServer_RejectsChannelMismatchForRegisteredTarget()

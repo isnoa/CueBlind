@@ -1,0 +1,7 @@
+{
+  "name": "com.cueblind.native_host",
+  "description": "CueBlind Native Messaging Host",
+  "path": "CueBlind.NativeHost.exe",
+  "type": "stdio",
+  "allowed_extensions": ["cueblind@isnoa.github.io"]
+}
