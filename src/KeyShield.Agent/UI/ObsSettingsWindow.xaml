@@ -1,0 +1,189 @@
+<Window x:Class="KeyShield.Agent.UI.ObsSettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="KeyShield — OBS 설정"
+        Width="560"
+        Height="800"
+        MaxHeight="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Height}"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/KeyShield.Agent;component/UI/Theme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <DataTemplate x:Key="SourceTemplate">
+                <CheckBox Margin="0,5" AutomationProperties.Name="{Binding Name}" IsChecked="{Binding IsProtected}">
+                    <DockPanel>
+                        <TextBlock Margin="12,0,0,0" VerticalAlignment="Center" DockPanel.Dock="Right" Style="{StaticResource Hint}" Text="{Binding Kind}" />
+                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" />
+                    </DockPanel>
+                </CheckBox>
+            </DataTemplate>
+            <!-- The page scrolls, so the list itself does not. -->
+            <Style x:Key="SourceList" TargetType="ItemsControl">
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="ItemTemplate" Value="{StaticResource SourceTemplate}" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ItemsControl">
+                            <Border Margin="0,10,0,0"
+                                    Padding="12,5"
+                                    Background="{DynamicResource Page}"
+                                    CornerRadius="8">
+                                <Grid>
+                                    <ItemsPresenter />
+                                    <TextBlock x:Name="Empty"
+                                               Margin="0,6"
+                                               Style="{StaticResource Hint}"
+                                               Text="{Binding EmptyListHint}"
+                                               Visibility="Collapsed" />
+                                </Grid>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="HasItems" Value="False">
+                                    <Setter TargetName="Empty" Property="Visibility" Value="Visible" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <BooleanToVisibilityConverter x:Key="ShowIf" />
+        </ResourceDictionary>
+    </Window.Resources>
+    <Window.Style>
+        <Style TargetType="Window" BasedOn="{StaticResource Page}" />
+    </Window.Style>
+    <DockPanel>
+        <Border DockPanel.Dock="Bottom" Style="{StaticResource Footer}">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" VerticalAlignment="Bottom" Orientation="Horizontal">
+                    <Button Style="{StaticResource Primary}"
+                            IsDefault="True"
+                            IsEnabled="{Binding CanSave}"
+                            Click="OnSave"
+                            Content="저장" />
+                    <Button Margin="8,0,0,0" IsCancel="True" Content="닫기" />
+                </StackPanel>
+                <TextBlock Margin="0,0,16,0"
+                           VerticalAlignment="Center"
+                           TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite"
+                           Text="{Binding Message}" />
+            </DockPanel>
+        </Border>
+        <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="20,20,20,8">
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Title}" Text="OBS 연결" />
+                        <Grid Margin="0,12,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="110" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <Label Target="{Binding ElementName=PortBox}" Content="WebSocket 포트" />
+                                <TextBox x:Name="PortBox"
+                                         MaxLength="5"
+                                         IsEnabled="{Binding IsIdle}"
+                                         Text="{Binding PortText, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <Label Target="{Binding ElementName=PasswordInput}" Content="WebSocket 비밀번호" />
+                                <Grid>
+                                    <PasswordBox x:Name="PasswordInput"
+                                                 PasswordChar="*"
+                                                 IsEnabled="{Binding IsIdle}"
+                                                 PasswordChanged="OnPasswordInputChanged"
+                                                 GotKeyboardFocus="OnPasswordInputChanged"
+                                                 LostKeyboardFocus="OnPasswordInputChanged" />
+                                    <!-- Only a sign that a password is saved: always the same length, never the password. -->
+                                    <TextBlock x:Name="StoredPasswordMark"
+                                               Margin="10,5,10,0"
+                                               VerticalAlignment="Center"
+                                               FontSize="17"
+                                               IsHitTestVisible="False"
+                                               Text="**********" />
+                                </Grid>
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock Margin="0,8,0,0" Style="{StaticResource Hint}" Text="{Binding PasswordHint}" />
+                        <DockPanel Margin="0,12,0,0" LastChildFill="False">
+                            <Button IsEnabled="{Binding IsIdle}" Click="OnLoadScenes" Content="목록 불러오기" />
+                            <Button DockPanel.Dock="Right" IsEnabled="{Binding CanRemove}" Click="OnRemove" Content="설정 지우기" />
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Title}" Text="영상 보호" />
+                        <RadioButton x:Name="HideSourcesButton"
+                                     Margin="0,12,0,0"
+                                     IsEnabled="{Binding IsIdle}"
+                                     IsChecked="{Binding HideSources}"
+                                     Content="지금 장면에서 캠과 화면 숨기기" />
+                        <TextBlock Margin="28,4,0,0"
+                                   Style="{StaticResource Hint}"
+                                   Text="장면은 그대로 두고, 보호를 끄면 KeyShield가 숨긴 것만 다시 표시합니다. 소스에 '숨김 화면전환'을 따로 설정했다면 그동안은 보일 수 있습니다."
+                                   Visibility="{Binding HideSources, Converter={StaticResource ShowIf}}" />
+                        <RadioButton x:Name="SwitchSceneButton"
+                                     Margin="0,10,0,0"
+                                     IsEnabled="{Binding IsIdle}"
+                                     IsChecked="{Binding SwitchScene}"
+                                     Content="보호 장면으로 바꾸기" />
+                        <StackPanel Margin="28,4,0,0" Visibility="{Binding SwitchScene, Converter={StaticResource ShowIf}}">
+                            <TextBlock Style="{StaticResource Hint}"
+                                       Text="OBS에서 고른 장면 전환 효과가 그대로 적용됩니다. 전환이 끝날 때까지는 카메라가 방송에 보일 수 있고, 끝난 뒤에 '보호 중'으로 표시합니다. 바로 가리려면 OBS의 장면 전환을 '자르기'로 바꾸세요." />
+                            <Label Margin="0,10,0,0" Target="{Binding ElementName=SceneBox}" Content="보호 장면 (카메라와 화면이 없는 장면)" />
+                            <ComboBox x:Name="SceneBox"
+                                      IsEnabled="{Binding CanChooseScene}"
+                                      ItemsSource="{Binding Scenes}"
+                                      SelectedItem="{Binding SelectedScene}" />
+                        </StackPanel>
+
+                        <Border Style="{StaticResource Divider}" />
+                        <StackPanel IsEnabled="{Binding IsIdle}">
+                            <TextBlock FontWeight="SemiBold" Text="막을 캠과 화면" />
+                            <TextBlock Margin="0,4,0,0" Style="{StaticResource Hint}" Text="{Binding VideoSourcesHint}" />
+                            <ItemsControl x:Name="VideoSourcesBox"
+                                          Style="{StaticResource SourceList}"
+                                          AutomationProperties.Name="막을 캠과 화면"
+                                          ItemsSource="{Binding VideoSources}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <CheckBox x:Name="MuteBox"
+                                  Style="{StaticResource Switch}"
+                                  AutomationProperties.Name="오디오 보호 사용"
+                                  IsEnabled="{Binding IsIdle}"
+                                  IsChecked="{Binding MuteMicrophones}">
+                            <TextBlock Style="{StaticResource Title}" Text="오디오 보호" />
+                        </CheckBox>
+                        <TextBlock Margin="0,6,0,0"
+                                   Style="{StaticResource Hint}"
+                                   Text="보호를 켜면 OBS 마이크를 음소거합니다. 타건음과 함께 말소리도 나가지 않고, 보호를 끄면 원래대로 되돌립니다." />
+                        <StackPanel IsEnabled="{Binding IsIdle}" Visibility="{Binding MuteMicrophones, Converter={StaticResource ShowIf}}">
+                            <Border Style="{StaticResource Divider}" />
+                            <TextBlock FontWeight="SemiBold" Text="막을 소리" />
+                            <TextBlock Margin="0,4,0,0"
+                                       Style="{StaticResource Hint}"
+                                       Text="카메라에 달린 마이크도 나옵니다. 마이크의 체크를 빼면 타건음이 나갈 수 있습니다." />
+                            <ItemsControl x:Name="AudioSourcesBox"
+                                          Style="{StaticResource SourceList}"
+                                          AutomationProperties.Name="막을 소리"
+                                          ItemsSource="{Binding AudioSources}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

@@ -65,9 +65,9 @@
 
 ### 1. 설치
 
-[최신 버전 내려받기](https://github.com/isnoa/KeyShield-Releases/releases/latest)에서 `KeyShield-Setup-<버전>.exe`를 받아 실행합니다.
+[최신 버전 내려받기](https://github.com/isnoa/KeyShield/releases/latest)에서 `KeyShield-Setup-<버전>.exe`를 받아 실행합니다.
 
-아직 코드 서명이 없어 Windows가 게시자를 알 수 없다고 경고할 수 있습니다. 위 주소에서 받은 파일일 때만 실행하세요.
+아직 코드 서명이 없어 Windows가 게시자를 알 수 없다고 경고할 수 있습니다. 공식 배포처는 이 저장소(`github.com/isnoa/KeyShield`)뿐이니, 위 주소에서 받은 파일만 실행하세요. 파일이 공개된 코드로 만들어졌는지 [직접 확인](#받은-파일-확인하기)할 수도 있습니다.
 
 ### 2. OBS 연결
 
@@ -154,10 +154,12 @@ KeyShield를 다시 실행하고 보호를 끄면 원래대로 돌아옵니다. 
 - **업데이트:** 새 버전이 나오면 시계 옆에서 알려 줍니다. KeyShield 창에서 **업데이트**를 누르면 내려받아 설치하고 다시 열립니다. 설정은 그대로 남고, Chrome의 확장 프로그램도 잠시 뒤 새 버전으로 바뀝니다.
   - 저절로 설치하지는 않습니다. 보호가 켜져 있거나 로그인·결제 페이지가 열려 있으면 눌러도 설치하지 않습니다.
   - 바로 확인하려면 KeyShield 창 맨 아래의 **업데이트 확인**을 누릅니다.
-  - 0.9.3까지는 이 기능이 없습니다. 새 설치 파일을 한 번 직접 실행하고 `chrome://extensions`에서 KeyShield를 새로고침하세요.
+  - 0.9.4까지는 새 버전을 스스로 찾지 못합니다. 새 설치 파일을 한 번 직접 실행하고 `chrome://extensions`에서 KeyShield를 새로고침하세요.
 - **제거:** 먼저 보호를 끈 뒤 Windows **설정 → 앱**에서 제거합니다. 설정과 저장된 비밀번호를 지울지 물어봅니다. Chrome의 확장 프로그램은 `chrome://extensions`에서 직접 삭제합니다.
 
 ## 개인정보
+
+아래 내용은 공개된 [소스 코드](#소스-코드)에서 직접 확인할 수 있습니다.
 
 - 비밀번호, 카드 번호, 누른 키, 화면, 소리를 읽거나 저장하지 않습니다. 확장 프로그램은 로그인·결제용 주소와 입력칸이 **있는지**만 확인합니다.
 - 확장 프로그램이 KeyShield에 전달하는 것은 사이트 주소의 앞부분(예: `https://example.com`)과 확인한 결과뿐이며, 저장하지 않습니다.
@@ -173,3 +175,40 @@ KeyShield를 다시 실행하고 보호를 끄면 원래대로 돌아옵니다. 
 | 지금 보는 탭 | 팝업에서 **현재 페이지 확인**을 눌렀을 때 그 페이지만 확인합니다. |
 
 모든 사이트 접근을 허용하지 않아도 단축키, 시계 옆 아이콘, 팝업 스위치로 보호를 켤 수 있습니다.
+
+## 소스 코드
+
+| 폴더 | 하는 일 |
+|---|---|
+| [`src/KeyShield.Browser`](src/KeyShield.Browser) | Chrome 확장 프로그램. 로그인·결제 페이지를 찾습니다. 찾는 기준은 [`detect.js`](src/KeyShield.Browser/detect.js)에 있습니다. |
+| [`src/KeyShield.NativeHost`](src/KeyShield.NativeHost) | 확장 프로그램과 KeyShield 사이에서 메시지를 검사하고 전달합니다. |
+| [`src/KeyShield.Agent`](src/KeyShield.Agent) | KeyShield 창과 시계 옆 아이콘. OBS의 캠과 마이크를 막고 되돌립니다. |
+| [`src/KeyShield.Contracts`](src/KeyShield.Contracts), [`src/KeyShield.Transport`](src/KeyShield.Transport) | 주고받을 수 있는 메시지의 형식과 전달 방식입니다. |
+
+### 받은 파일 확인하기
+
+배포하는 설치 파일은 [GitHub Actions](.github/workflows/build.yml)가 이 저장소의 코드로 만듭니다. 받은 파일이 정말 그런지 [GitHub CLI](https://cli.github.com)로 확인할 수 있습니다.
+
+```powershell
+gh attestation verify KeyShield-Setup-<버전>.exe --repo isnoa/KeyShield
+```
+
+0.9.4는 이 방식을 쓰기 전에 만들어 확인되지 않습니다.
+
+### 직접 만들기
+
+[`global.json`](global.json)에 적힌 버전의 .NET SDK와 [Inno Setup 7](https://jrsoftware.org/isdl.php)이 필요합니다. 테스트에는 Node.js도 필요합니다.
+
+```powershell
+.\scripts\build-installer.ps1
+```
+
+설치 파일은 `artifacts` 폴더에 생깁니다. 테스트는 프로젝트마다 실행합니다.
+
+```powershell
+dotnet run --project tests\KeyShield.Agent.Tests
+```
+
+## 라이선스
+
+[GPL-3.0](LICENSE)입니다. 누구나 쓰고, 고치고, 나눌 수 있습니다. 고친 것을 배포할 때는 그 소스 코드도 같은 라이선스로 공개해야 합니다. 설치 파일에 함께 들어 있는 .NET에는 .NET의 라이선스가 적용됩니다.

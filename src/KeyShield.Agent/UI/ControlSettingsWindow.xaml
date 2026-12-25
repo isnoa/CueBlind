@@ -1,0 +1,163 @@
+<Window x:Class="KeyShield.Agent.UI.ControlSettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="KeyShield — 단축키·자동 보호"
+        Width="520"
+        MaxHeight="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Height}"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/KeyShield.Agent;component/UI/Theme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+    <Window.Style>
+        <Style TargetType="Window" BasedOn="{StaticResource Page}" />
+    </Window.Style>
+    <DockPanel>
+        <Border DockPanel.Dock="Bottom" Style="{StaticResource Footer}">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center" Orientation="Horizontal">
+                    <Button x:Name="SaveButton" Style="{StaticResource Primary}" IsDefault="True" Click="OnSave" Content="저장" />
+                    <Button Margin="8,0,0,0" IsCancel="True" Content="닫기" />
+                </StackPanel>
+                <!-- Room for two lines, so that the window keeps its size. -->
+                <TextBlock MinHeight="36"
+                           Margin="0,0,16,0"
+                           VerticalAlignment="Center"
+                           TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite"
+                           Text="{Binding Message}" />
+            </DockPanel>
+        </Border>
+        <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="20,20,20,8">
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <Label Target="{Binding ElementName=HotkeyBox}">
+                            <TextBlock Style="{StaticResource Title}" Text="보호를 켜고 끄는 단축키" />
+                        </Label>
+                        <DockPanel Margin="0,4,0,0">
+                            <Button DockPanel.Dock="Right" Margin="8,0,0,0" Click="OnClearHotkey" Content="지우기" />
+                            <TextBox x:Name="HotkeyBox"
+                                     AutomationProperties.Name="보호를 켜고 끄는 단축키"
+                                     IsReadOnly="True"
+                                     FontWeight="SemiBold"
+                                     InputMethod.IsInputMethodEnabled="False"
+                                     PreviewKeyDown="OnHotkeyKeyDown"
+                                     Text="{Binding HotkeyText, Mode=OneWay}" />
+                        </DockPanel>
+                        <TextBlock Margin="0,8,0,0"
+                                   Style="{StaticResource Hint}"
+                                   Text="칸을 누르고 원하는 키를 누르세요. 두 개까지 함께 쓸 수 있습니다. 예: F8, Ctrl + F8, Alt + K" />
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Title}" Text="알림 위치" />
+                        <DockPanel Margin="0,12,0,0">
+                            <!-- A small picture of the screen. -->
+                            <Border Width="208" Height="120" Padding="4" Background="#2B3038" CornerRadius="8" DockPanel.Dock="Left">
+                                <ListBox x:Name="PositionBox"
+                                         Padding="0"
+                                         AutomationProperties.Name="알림 위치"
+                                         Background="Transparent"
+                                         BorderThickness="0"
+                                         ItemsSource="{Binding Positions}"
+                                         SelectedItem="{Binding SelectedPosition}"
+                                         SelectionChanged="OnPositionChanged"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                         ScrollViewer.VerticalScrollBarVisibility="Disabled">
+                                    <ListBox.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <UniformGrid Rows="3" Columns="3" />
+                                        </ItemsPanelTemplate>
+                                    </ListBox.ItemsPanel>
+                                    <ListBox.ItemContainerStyle>
+                                        <Style TargetType="ListBoxItem">
+                                            <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                                            <Setter Property="ToolTip" Value="{Binding Name}" />
+                                            <Setter Property="Cursor" Value="Hand" />
+                                            <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}" />
+                                            <Setter Property="Template">
+                                                <Setter.Value>
+                                                    <ControlTemplate TargetType="ListBoxItem">
+                                                        <Border x:Name="Cell" Margin="2" Background="#3D444F" CornerRadius="4">
+                                                            <Border x:Name="Mark" Width="28" Height="8" Background="#7F8996" CornerRadius="3" />
+                                                        </Border>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger Property="IsMouseOver" Value="True">
+                                                                <Setter TargetName="Cell" Property="Background" Value="#505967" />
+                                                            </Trigger>
+                                                            <Trigger Property="IsSelected" Value="True">
+                                                                <Setter TargetName="Cell" Property="Background" Value="{DynamicResource Accent}" />
+                                                                <Setter TargetName="Mark" Property="Background" Value="{DynamicResource OnAccent}" />
+                                                            </Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Setter.Value>
+                                            </Setter>
+                                        </Style>
+                                    </ListBox.ItemContainerStyle>
+                                </ListBox>
+                            </Border>
+                            <StackPanel Margin="18,0,0,0" VerticalAlignment="Center">
+                                <TextBlock FontWeight="SemiBold" Text="{Binding ElementName=PositionBox, Path=SelectedItem.Name}" />
+                                <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="고르면 그 자리에 미리 보여 줍니다." />
+                                <Label Margin="0,12,0,0" Target="{Binding ElementName=MonitorBox}" Content="모니터" />
+                                <ComboBox x:Name="MonitorBox"
+                                          DisplayMemberPath="Name"
+                                          ItemsSource="{Binding Monitors}"
+                                          SelectedItem="{Binding SelectedMonitor}"
+                                          SelectionChanged="OnPositionChanged" />
+                            </StackPanel>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Title}" Text="로그인·가입·결제 페이지에 들어가면" />
+                        <CheckBox x:Name="AutoVideoBox"
+                                  Margin="0,12,0,0"
+                                  Style="{StaticResource Switch}"
+                                  IsChecked="{Binding AutoProtectVideo}"
+                                  Content="영상 보호를 자동으로 켜기" />
+                        <CheckBox x:Name="AutoAudioBox"
+                                  Margin="0,10,0,0"
+                                  Style="{StaticResource Switch}"
+                                  IsChecked="{Binding AutoProtectAudio}"
+                                  Content="오디오 보호를 자동으로 켜기" />
+                        <CheckBox x:Name="AutoReleaseBox"
+                                  Margin="0,10,0,0"
+                                  Style="{StaticResource Switch}"
+                                  IsChecked="{Binding AutoRelease}"
+                                  Content="페이지를 벗어나면 원래대로 되돌리기" />
+                        <TextBlock Margin="0,12,0,0"
+                                   Style="{StaticResource Hint}"
+                                   Text="직접 켜거나 끈 보호는 자동으로 바꾸지 않습니다. 영상과 오디오를 둘 다 끄면 막지 않고 알려 주기만 합니다." />
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <CheckBox x:Name="StartWithWindowsBox"
+                                  Style="{StaticResource Switch}"
+                                  AutomationProperties.Name="Windows에 로그인하면 KeyShield 실행"
+                                  IsChecked="{Binding StartWithWindows}">
+                            <TextBlock Style="{StaticResource Title}" Text="Windows에 로그인하면 KeyShield 실행" />
+                        </CheckBox>
+                        <TextBlock Margin="0,6,0,0"
+                                   Style="{StaticResource Hint}"
+                                   Text="창 없이 시계 옆 아이콘으로 시작합니다. 단축키와 자동 보호는 KeyShield가 실행 중일 때만 동작합니다." />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

@@ -1,0 +1,23 @@
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+*.pem
+*.crx
+/artifacts/
+
+# Notes and tools that stay on the own computer.
+/docs/
+/native/
+/prompts/
+/models/
+/AGENTS.md
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+.opencode/
+opencode.jsonc
+
+# Signing keys
+/keys/
