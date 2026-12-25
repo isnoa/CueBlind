@@ -36,11 +36,16 @@ globalThis.cueBlindDetect = (() => {
     const TYPED = new Set(["", "text", "email", "tel", "number", "password"]);
     const AUTH_TOKENS = new Set(["current-password", "new-password", "username", "one-time-code"]);
     const LOGIN_WORD = /(^|[^a-z])(log[-_]?in|log[-_]?on|sign[-_]?in|sign[-_]?up|register|create[-_]?account|password[-_]?reset|(reset|forgot)[-_]?password)([^a-z]|$)/;
+    // Pages that write about logging in. Other pages count without a field, because a login can begin with a list of
+    // accounts or a code to scan.
+    const ARTICLE_WORD = /(^|[^a-z])(docs?|documentation|guides?|manual|help|support|faq|kb|learn|tutorials?|how[-_]?to|blog|posts?|articles?|news|wiki|questions)([^a-z]|$)/;
     // Also used for other things, so these count only next to a field to type into.
     const FORM_WORD = /(^|[^a-z])(join|registration|checkout|payment|pay|billing|order[-_]?(form|sheet))([^a-z]|$)/;
     // Found on ordinary settings pages, so these are not enough to act on without the user.
     const GENERAL_WORD = /(^|[^a-z])(auth|authentication|account)([^a-z]|$)/;
-    const PAYMENT_FIELD = /card[-_\s]?(number|(num|no)([^a-z]|$))|cvc|cvv|security[-_\s]?code|mm\s*\/\s*yy|account[-_\s]?number|카드\s*번호|유효\s*기간|계좌\s*번호/;
+    const PAYMENT_FIELD = /card[-_\s]?(number|(num|no)([^a-z]|$))|cvc|cvv|security[-_\s]?code|mm\s*\/\s*yy|account[-_\s]?number|카드\s*번호|유효\s*기간|계좌\s*번호|보안\s*코드/;
+    // One-time codes, PINs and identity numbers. A "pincode" is a postal code.
+    const SECRET_FIELD = /(^|[^a-z])(otp|pin|ssn)([^a-z]|$)|one[-_\s]?time[-_\s]?(code|password)|(verification|auth|authentication)[-_\s]?code|passcode|jumin|인증\s*(번호|코드)|핀\s*번호|주민\s*(등록)?\s*번호|외국인\s*등록\s*번호/;
     const PASSWORD_FIELD = /passw(or)?d|pwd|비밀\s*번호/;
     const OTHER_FIELD = /search|query|keyword|newsletter|subscri|검색|구독|(^|\s)q(\s|$)/;
 
@@ -96,14 +101,21 @@ globalThis.cueBlindDetect = (() => {
       const text = describe(input);
       return PASSWORD_FIELD.test(text) && !OTHER_FIELD.test(text);
     };
-    const isSensitive = (input) =>
-      read(input, "autocomplete").split(/\s+/).some((token) => AUTH_TOKENS.has(token) || token.startsWith("cc-"))
-        || (isTyped(input) && PAYMENT_FIELD.test(describe(input)));
+    const isSensitive = (input) => {
+      if (read(input, "autocomplete").split(/\s+/).some((token) => AUTH_TOKENS.has(token) || token.startsWith("cc-"))) {
+        return true;
+      }
+      if (!isTyped(input)) {
+        return false;
+      }
+      const text = describe(input);
+      return PAYMENT_FIELD.test(text) || (SECRET_FIELD.test(text) && !OTHER_FIELD.test(text));
+    };
 
     const urlHintText = `${location.hostname}${location.pathname}`.toLowerCase();
     const hasField = () => inputs.some((input) =>
       isTyped(input) && !input.disabled && !input.readOnly && isVisible(input) && !OTHER_FIELD.test(describe(input)));
-    const urlKeywordMatched = (LOGIN_WORD.test(urlHintText) && (!embedded || hasField()))
+    const urlKeywordMatched = (LOGIN_WORD.test(urlHintText) && ((!embedded && !ARTICLE_WORD.test(urlHintText)) || hasField()))
       || (FORM_WORD.test(urlHintText) && hasField())
       || (!watching && GENERAL_WORD.test(urlHintText));
 

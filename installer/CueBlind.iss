@@ -57,7 +57,7 @@ OutputBaseFilename={#StringChange(AppName, " ", "-")}-Setup-{#AppVersion}
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 
 [InstallDelete]
-; The name before 0.11.1. Chrome kept running the old code after an update until the file got a new name.
+; The name before 0.11.2. Chrome kept running the old code after an update until the file got a new name.
 Type: files; Name: "{app}\extension\background.js"
 
 [Files]

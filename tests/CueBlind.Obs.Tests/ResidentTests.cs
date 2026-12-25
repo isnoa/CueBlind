@@ -191,6 +191,10 @@ internal static class ResidentTests
             ShortcutController shortcut = host.Services.GetRequiredService<ShortcutController>();
             shortcut.Start();
             TrayController tray = host.Services.GetRequiredService<TrayController>();
+            // Camera and screen are turned on separately. A change of the scene before both are done would be undone.
+            int finished = 0;
+            host.Services.GetRequiredService<ProtectionControl>().Notified +=
+                notice => finished += notice.Status is null ? 0 : 1;
             int exits = 0;
             AssertTrue(tray.Start(window, () => exits++), "Windows accepted the icon");
             tray.Open();
@@ -204,7 +208,9 @@ internal static class ResidentTests
             MenuItem[] items = [.. tray.CreateMenu().Items.OfType<MenuItem>()];
             AssertEqual("CueBlind 열기(_O),보호 켜기(_P),CueBlind 종료(_X)", string.Join(',', items.Select(item => item.Header)), "menu");
             items[1].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            await WaitAsync(() => host.Policy.Status.PictureState() == ProtectionState.Protected, "protected from the menu");
+            await WaitAsync(
+                () => finished == 1 && host.Policy.Status.PictureState() == ProtectionState.Protected,
+                "protected from the menu");
             items = [.. tray.CreateMenu().Items.OfType<MenuItem>()];
             AssertEqual("보호 끄기(_P)", items[1].Header, "the menu follows the status");
             AssertEqual(3, items.Length, "one entry while everything is protected");
@@ -217,7 +223,9 @@ internal static class ResidentTests
                 string.Join(',', items.Select(item => item.Header)),
                 "both are offered when part of it is lost");
             items[1].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            await WaitAsync(() => host.Policy.Status.PictureState() == ProtectionState.Protected, "protected again");
+            await WaitAsync(
+                () => finished == 2 && host.Policy.Status.PictureState() == ProtectionState.Protected,
+                "protected again");
             await server.SwitchSceneAsync("Camera");
             await WaitAsync(() => host.Policy.Status.PictureState() == ProtectionState.AttentionRequired, "lost again");
             items = [.. tray.CreateMenu().Items.OfType<MenuItem>()];

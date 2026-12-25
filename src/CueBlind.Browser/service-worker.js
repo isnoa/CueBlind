@@ -4,7 +4,7 @@
 
 // The version of this code, the same as in manifest.json. When the files were replaced while Chrome was closed, Chrome
 // shows the new manifest but goes on with the old code, so chrome.runtime.getManifest() cannot tell the difference.
-const CODE_VERSION = "0.11.1";
+const CODE_VERSION = "0.11.2";
 const NATIVE_HOST_NAME = "com.cueblind.native_host";
 const SCHEMA_VERSION = 2;
 const MAX_MESSAGE_BYTES = 16 * 1024;

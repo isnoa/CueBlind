@@ -1395,6 +1395,35 @@ function testDetectionCoversLoginSignUpAndPayment() {
   for (const path of ["login", "users/sign_in", "signup", "logon", "create-account", "forgot_password", "register"]) {
     assert.strictEqual(detect(`https://a.example/${path}`), URL_WORD, path);
   }
+  // Writing about a login is not a login, until there is something to type into.
+  for (const path of ["docs/login-guide", "blog/how-we-built-sign-in", "help/forgot-password", "how-to-login", "questions/12/login"]) {
+    const url = `https://a.example/${path}`;
+    assert.strictEqual(detect(url), "", path);
+    assert.strictEqual(detect(url, [text({ placeholder: "문서 검색" })]), "", path);
+    assert.strictEqual(detect(url, [text({ name: "email" })]), URL_WORD, path);
+  }
+  assert.strictEqual(detect("https://support.example/login", [fakeInput({ type: "password" })]).includes("passwordInputPresent"), true);
+  assert.strictEqual(detect("https://a.example/helpful/login"), URL_WORD, "only whole words");
+  assert.strictEqual(detect("https://a.example/?mode=login#/login"), "", "never looks behind the path");
+
+  for (const attributes of [
+    { placeholder: "보안코드 3자리" }, { placeholder: "인증번호 6자리", type: "number" }, { "aria-label": "인증 코드" },
+    { placeholder: "주민등록번호" }, { placeholder: "주민번호 뒷자리" }, { "aria-label": "외국인 등록번호" }, { placeholder: "핀 번호" },
+    { name: "pin", type: "tel" }, { id: "user_pin" }, { placeholder: "PIN 6자리" }, { name: "otp" }, { name: "sms-otp-1" },
+    { placeholder: "Verification code" }, { name: "auth_code" }, { id: "passcode" }, { name: "juminNo1" },
+  ]) {
+    assert.strictEqual(detect("https://a.example/", [text(attributes)]), FIELD, JSON.stringify(attributes));
+    assert.strictEqual(detect("https://a.example/", [text(attributes, { visible: false })]), "", JSON.stringify(attributes));
+  }
+  assert.strictEqual(detect("https://a.example/", [text({}, { label: "인증번호" })]), FIELD);
+  assert.strictEqual(detect("https://a.example/", [text({ placeholder: "간편비밀번호 6자리" })]), "passwordInputPresent");
+  for (const attributes of [
+    { placeholder: "인증번호 안내 검색" }, { name: "pincode" }, { name: "shipping" }, { name: "pinned" }, { placeholder: "사업자등록번호" },
+    { placeholder: "주문번호" }, { placeholder: "전화번호" }, { name: "optional" }, { placeholder: "쿠폰 코드" }, { placeholder: "우편번호" },
+  ]) {
+    assert.strictEqual(detect("https://a.example/", [text(attributes)]), "", JSON.stringify(attributes));
+  }
+
   for (const attributes of [
     { autocomplete: "cc-number" }, { autocomplete: "section-pay billing cc-csc" }, { name: "cardNumber" },
     { id: "card_no1" }, { name: "cardNumberInput" }, { placeholder: "MM / YY" }, { "aria-label": "Security code" }, { name: "cardCvc", type: "tel" },
