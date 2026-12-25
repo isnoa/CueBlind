@@ -1,5 +1,12 @@
 # 변경 기록
 
+## 0.10.0
+
+- **KeyShield의 이름이 CueBlind로 바뀌었습니다.** 하는 일은 같습니다.
+- KeyShield에서는 **업데이트** 단추로 올라오지 않습니다. 이번만 [직접 설치](https://github.com/isnoa/CueBlind#keyshield에서-옮겨-오기)해 주세요. KeyShield는 저절로 제거되고 설정과 OBS 비밀번호는 그대로 옮겨집니다.
+- Chrome에서는 KeyShield 확장 프로그램을 삭제하고 CueBlind를 다시 추가해야 합니다.
+- 확장 프로그램에 아이콘이 생기고 소개 문구가 바뀌었습니다.
+
 ## 0.9.6
 
 - KeyShield를 켠 직후나 OBS 설정을 저장한 뒤에, 꺼 둔 보호가 Chrome 팝업에 "확인 필요"로 나오던 문제를 고쳤습니다. 이제 "꺼짐"으로 나옵니다.

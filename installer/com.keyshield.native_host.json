@@ -1,7 +1,0 @@
-{
-  "name": "com.keyshield.native_host",
-  "description": "KeyShield Native Messaging Host",
-  "path": "KeyShield.NativeHost.exe",
-  "type": "stdio",
-  "allowed_origins": ["chrome-extension://geademnohkliapiojhbpflfchfbnnjpl/"]
-}

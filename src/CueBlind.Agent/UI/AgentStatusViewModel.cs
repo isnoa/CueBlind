@@ -1,0 +1,72 @@
+using System.ComponentModel;
+using System.Windows.Media;
+using CueBlind.Agent.Services;
+using CueBlind.Agent.Settings;
+using CueBlind.Contracts.Protection;
+
+namespace CueBlind.Agent.UI;
+
+public sealed class AgentStatusViewModel : INotifyPropertyChanged, IDisposable
+{
+    private readonly IPolicyExecutionService _policyService;
+    private readonly PreferencesStore _preferences;
+    private bool _disposed;
+
+    public AgentStatusViewModel(
+        IPolicyExecutionService policyService,
+        PreferencesStore preferences,
+        UpdateViewModel? update = null)
+    {
+        ArgumentNullException.ThrowIfNull(policyService);
+        ArgumentNullException.ThrowIfNull(preferences);
+        _policyService = policyService;
+        _preferences = preferences;
+        Update = update;
+        _policyService.StateChanged += OnStateChanged;
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public UpdateViewModel? Update { get; }
+
+    /// <summary>What the window says first. Protection that is only turned off is no problem to solve.</summary>
+    public ChannelStatus Overall => ProtectionStatusPresenter.DescribeOverall(
+        _policyService.Policy, _policyService.Status, _preferences.Current.Hotkey);
+
+    public ChannelStatus Audio => ProtectionStatusPresenter.DescribeChannel(
+        _policyService.Policy, _policyService.Status, MediaChannel.Audio);
+
+    public ChannelStatus Video => ProtectionStatusPresenter.DescribeChannel(
+        _policyService.Policy, _policyService.Status, MediaChannel.Video);
+
+    public ImageSource Shield
+    {
+        get
+        {
+            var image = new DrawingImage(TrayIcon.CreateShield(Overall.Tone));
+            image.Freeze();
+            return image;
+        }
+    }
+
+    public string ControlText =>
+        $"단축키: {_preferences.Current.Hotkey?.ToString() ?? "없음"}, 자동 보호: {ProtectionStatusPresenter.DescribeAutomatic(_preferences.Current)}";
+
+    public string RuntimeScopeText => "보호는 OBS로 나가는 화면과 마이크 소리에만 적용됩니다. 카메라나 마이크를 직접 쓰는 다른 앱은 보호되지 않습니다.";
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _policyService.StateChanged -= OnStateChanged;
+    }
+
+    /// <summary>Shows changed settings.</summary>
+    public void Refresh() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+
+    private void OnStateChanged(object? sender, EventArgs e) => Refresh();
+}

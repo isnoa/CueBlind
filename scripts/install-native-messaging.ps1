@@ -1,13 +1,13 @@
 [CmdletBinding()]
 param(
-    [string]$NativeHostExe = (Join-Path $PSScriptRoot '..\src\KeyShield.NativeHost\bin\Release\net10.0\KeyShield.NativeHost.exe'),
-    [string]$ManifestPath = (Join-Path $env:LOCALAPPDATA 'KeyShield\NativeMessaging\com.keyshield.native_host.manifest.json'),
+    [string]$NativeHostExe = (Join-Path $PSScriptRoot '..\src\CueBlind.NativeHost\bin\Release\net10.0\CueBlind.NativeHost.exe'),
+    [string]$ManifestPath = (Join-Path $env:LOCALAPPDATA 'CueBlind\NativeMessaging\com.cueblind.native_host.manifest.json'),
     [switch]$GenerateOnly
 )
 
 $ErrorActionPreference = 'Stop'
 
-$HostName = 'com.keyshield.native_host'
+$HostName = 'com.cueblind.native_host'
 $ExtensionId = 'geademnohkliapiojhbpflfchfbnnjpl'
 $AllowedOrigin = "chrome-extension://$ExtensionId/"
 $RegistryKey = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$HostName"
@@ -16,14 +16,14 @@ $nativeHostFullPath = [System.IO.Path]::GetFullPath($NativeHostExe)
 if (-not (Test-Path -LiteralPath $nativeHostFullPath -PathType Leaf)) {
     throw "NativeHost executable was not found: $nativeHostFullPath"
 }
-if ([System.IO.Path]::GetFileName($nativeHostFullPath) -ne 'KeyShield.NativeHost.exe') {
-    throw "NativeHost executable must be named KeyShield.NativeHost.exe: $nativeHostFullPath"
+if ([System.IO.Path]::GetFileName($nativeHostFullPath) -ne 'CueBlind.NativeHost.exe') {
+    throw "NativeHost executable must be named CueBlind.NativeHost.exe: $nativeHostFullPath"
 }
 
 $nativeHostDirectory = [System.IO.Path]::GetDirectoryName($nativeHostFullPath)
-$agentPath = Join-Path $nativeHostDirectory 'KeyShield.Agent.exe'
+$agentPath = Join-Path $nativeHostDirectory 'CueBlind.Agent.exe'
 if (-not (Test-Path -LiteralPath $agentPath -PathType Leaf)) {
-    throw "KeyShield.Agent.exe was not found next to KeyShield.NativeHost.exe. Place both built executables and their dependencies in the same staging directory because ServerProcessVerifier expects KeyShield.Agent.exe in the NativeHost executable directory: $agentPath"
+    throw "CueBlind.Agent.exe was not found next to CueBlind.NativeHost.exe. Place both built executables and their dependencies in the same staging directory because ServerProcessVerifier expects CueBlind.Agent.exe in the NativeHost executable directory: $agentPath"
 }
 
 $manifestFullPath = [System.IO.Path]::GetFullPath($ManifestPath)
@@ -34,7 +34,7 @@ if (-not [string]::IsNullOrWhiteSpace($manifestDirectory)) {
 
 $manifest = [ordered]@{
     name = $HostName
-    description = 'KeyShield Native Messaging Host'
+    description = 'CueBlind Native Messaging Host'
     path = $nativeHostFullPath
     type = 'stdio'
     allowed_origins = @($AllowedOrigin)

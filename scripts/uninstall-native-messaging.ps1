@@ -1,11 +1,11 @@
 [CmdletBinding()]
 param(
-    [string]$ManifestPath = (Join-Path $env:LOCALAPPDATA 'KeyShield\NativeMessaging\com.keyshield.native_host.manifest.json')
+    [string]$ManifestPath = (Join-Path $env:LOCALAPPDATA 'CueBlind\NativeMessaging\com.cueblind.native_host.manifest.json')
 )
 
 $ErrorActionPreference = 'Stop'
 
-$HostName = 'com.keyshield.native_host'
+$HostName = 'com.cueblind.native_host'
 $RegistryKey = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$HostName"
 $manifestFullPath = [System.IO.Path]::GetFullPath($ManifestPath)
 
