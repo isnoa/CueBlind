@@ -40,9 +40,7 @@ public static class ProtectionStatusPresenter
         // Only what the user has to do; that cameras and microphones are live is what "off" means.
         string? note = status.Details
             .Where(detail => GetObsDetailChannel(detail) == channel
-                && detail is not (ObsDetailCodes.MicrophoneLive
-                    or ObsDetailCodes.SourceVisible
-                    or ObsDetailCodes.PrivacySceneInactive))
+                && !ObsDetailCodes.IsNormalWhileOff(detail))
             .Select(DescribeObsDetail)
             .FirstOrDefault(text => text is not null);
         return new ChannelStatus(GetName(channel), "꺼짐", note, OverlayTone.Neutral);

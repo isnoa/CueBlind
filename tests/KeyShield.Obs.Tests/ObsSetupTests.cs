@@ -395,11 +395,13 @@ internal static class ObsSetupTests
                         provider.GetRequiredService<IPolicyExecutionService>(),
                         provider.GetRequiredService<ISafeAgentLogger>(),
                         provider.GetRequiredService<ProtectionProviderCoordinator>(),
-                        "KeyShield.Obs.SetupTest." + Path.GetFileName(Root)));
+                        PipeName));
                 });
         }
 
         public string Root { get; }
+
+        public string PipeName => "KeyShield.Obs.SetupTest." + Path.GetFileName(Root);
 
         public string SettingsPath => Path.Combine(Root, "settings.json");
 

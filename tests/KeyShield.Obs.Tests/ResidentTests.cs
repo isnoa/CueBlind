@@ -1,4 +1,5 @@
 using System.IO;
+using System.IO.Pipes;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -11,7 +12,9 @@ using KeyShield.Agent.Runtime;
 using KeyShield.Agent.Services;
 using KeyShield.Agent.Settings;
 using KeyShield.Agent.UI;
+using KeyShield.Contracts.Ipc;
 using KeyShield.Contracts.Protection;
+using KeyShield.Transport;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Win32;
 using static KeyShield.Obs.Tests.Program;
@@ -25,6 +28,7 @@ internal static class ResidentTests
     {
         yield return (nameof(Restart_UndoesWhatKeyShieldDid), Restart_UndoesWhatKeyShieldDid);
         yield return (nameof(Restart_NeverUndoesWhatTheUserDid), Restart_NeverUndoesWhatTheUserDid);
+        yield return (nameof(Popup_IsToldWhatIsTurnedOff), Popup_IsToldWhatIsTurnedOff);
         yield return (nameof(Restore_RecordIsStrictAndOptional), Restore_RecordIsStrictAndOptional);
         yield return (nameof(Tray_KeepsRunningWhenTheWindowIsClosed), Tray_KeepsRunningWhenTheWindowIsClosed);
         yield return (nameof(Overlay_IsPreparedWithoutBeingShown), Overlay_IsPreparedWithoutBeingShown);
@@ -58,6 +62,34 @@ internal static class ResidentTests
             AssertEqual("Camera", server.CurrentScene, $"{method}: scene restored");
             AssertTrue(server.SceneItems["Camera"][0].IsEnabled, $"{method}: camera restored");
             AssertTrue(!File.Exists(host.RestorePath), $"{method}: no names left on the disk");
+        }
+    }
+
+    /// <summary>The popup knows only the answer, so it has to say what is off and what was lost.</summary>
+    private static async Task Popup_IsToldWhatIsTurnedOff()
+    {
+        await using var server = new MockObsServer();
+        await using var host = await ObsSetupTests.HostFixture.StartAsync();
+        await host.Setup.SaveAsync(server.Port, MockObsServer.Password, "Privacy", muteMicrophones: true);
+        const string AudioOff = ProtectionProviderDetailCodes.AudioDisabledByUser;
+        const string VideoOff = ProtectionProviderDetailCodes.VideoDisabledByUser;
+        AssertEqual($"{AudioOff},{VideoOff}", await AskAsync(), "saved, but never turned on");
+        await host.RestartAsync();
+        AssertEqual($"{AudioOff},{VideoOff}", await AskAsync(), "started again");
+
+        AssertEqual(ProtectionState.Protected, await host.SetVideoAsync(true), "video on");
+        AssertEqual($"{ObsDetailCodes.ProgramSceneVerified},{AudioOff}", await AskAsync(), "only the microphone is off");
+        await server.SwitchSceneAsync("Camera");
+        await ControlTests.WaitAsync(() => host.Policy.Status.Video.State == ProtectionState.AttentionRequired, "lost");
+        AssertTrue(!(await AskAsync()).Contains(VideoOff, StringComparison.Ordinal), "a lost protection is never called off");
+
+        async Task<string> AskAsync()
+        {
+            using var client = new NamedPipeClientStream(".", host.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await client.ConnectAsync(5000);
+            await TransportFraming.WriteFrameAsync(client, ProtocolCodec.Serialize(ProtectionQueryMessage.Create("popup")));
+            var answer = (ProtectionStatusMessage)ProtocolCodec.Parse((await TransportFraming.ReadFrameAsync(client))!).Message!;
+            return string.Join(',', answer.Details.Order(StringComparer.Ordinal).OrderBy(detail => detail.EndsWith("_by_user", StringComparison.Ordinal)));
         }
     }
 

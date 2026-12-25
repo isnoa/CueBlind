@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using KeyShield.Agent.Logging;
+using KeyShield.Agent.Modules.Obs;
 using KeyShield.Agent.Providers;
 using KeyShield.Contracts.Ipc;
 using KeyShield.Contracts.Policy;
@@ -610,7 +611,7 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
                     await _control.HandleDetectionAsync(detection).ConfigureAwait(false);
                 }
 
-                return ProtectionStatusMessage.Create(detected.RequestId!, _policyService.Status);
+                return CreateAnswer(detected.RequestId!, _policyService.Status);
             }
 
             case ProtectionSetMessage set:
@@ -618,7 +619,7 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
 
             // The monitor keeps this status current, so a query only reads it and never calls a provider.
             case ProtectionQueryMessage query:
-                return ProtectionStatusMessage.Create(query.RequestId!, _policyService.Status);
+                return CreateAnswer(query.RequestId!, _policyService.Status);
 
             default:
                 _logger.Warning(SafeLogEvents.PipeRequestUnexpectedDirection);
@@ -663,9 +664,43 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
                 ProtectionControl.CreateUnavailableStatus(ProtectionProviderDetailCodes.CoordinatorUnavailable));
         }
 
-        return ProtectionStatusMessage.Create(
+        return CreateAnswer(
             set.RequestId!,
             await _control.SetAsync(target, targetEnabled, cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// The extension does not know what the user turned on. A provider that only looks at OBS reports the same for
+    /// a channel that is off and for one that was lost, for example after a start, so the answer tells them apart.
+    /// </summary>
+    private ProtectionStatusMessage CreateAnswer(string requestId, ProtectionStatus status)
+    {
+        ProtectionPolicy policy = _policyService.Policy;
+        bool audioOff = !policy.AudioProtectionEnabled && status.Audio.State == ProtectionState.AttentionRequired;
+        bool videoOff = !policy.VideoProtectionEnabled && status.Video.State == ProtectionState.AttentionRequired;
+        var details = new List<string>();
+        foreach (string detail in status.Details)
+        {
+            bool isOff = detail == ObsDetailCodes.MicrophoneLive ? audioOff : videoOff;
+            if (!isOff || !ObsDetailCodes.IsNormalWhileOff(detail))
+            {
+                details.Add(detail);
+            }
+        }
+
+        if (audioOff)
+        {
+            details.Add(ProtectionProviderDetailCodes.AudioDisabledByUser);
+        }
+
+        if (videoOff)
+        {
+            details.Add(ProtectionProviderDetailCodes.VideoDisabledByUser);
+        }
+
+        return ProtectionStatusMessage.Create(
+            requestId,
+            ProtectionStatus.Create(status.Audio, status.Video, details.Distinct(StringComparer.Ordinal)));
     }
 
     private bool IsClientCurrentUser(NamedPipeServerStream pipe)

@@ -44,6 +44,9 @@ public static class ObsDetailCodes
     /// <summary>A changed setting would make it impossible to undo what is hidden or muted now.</summary>
     public const string ProtectionActive = "obs_protection_active";
 
+    /// <summary>Only says that OBS sends the camera or microphone, which is normal while protection is off.</summary>
+    public static bool IsNormalWhileOff(string detail) => detail is MicrophoneLive or SourceVisible or PrivacySceneInactive;
+
     public static string FromFailure(ObsFailure failure)
     {
         return failure switch
