@@ -135,7 +135,7 @@ public sealed class TrayController : IDisposable
 
     private void Exit()
     {
-        if ((_policy.Policy.AudioProtectionEnabled || _policy.Policy.VideoProtectionEnabled)
+        if (_policy.Policy.IsAnyEnabled
             && MessageBox.Show(
                 "보호가 켜져 있습니다. CueBlind를 종료하면 상태를 더 확인하지 않고 단축키와 자동 보호도 멈춥니다. "
                     + "OBS의 화면과 음소거는 지금 그대로 두며, 다음에 CueBlind를 켜고 보호를 끄면 되돌립니다. 종료할까요?",
@@ -201,9 +201,7 @@ public sealed class TrayController : IDisposable
             return OverlayTone.Protected;
         }
 
-        return _policy.Policy.AudioProtectionEnabled || _policy.Policy.VideoProtectionEnabled
-            ? OverlayTone.Warning
-            : OverlayTone.Neutral;
+        return _policy.Policy.IsAnyEnabled ? OverlayTone.Warning : OverlayTone.Neutral;
     }
 
     [DllImport("user32.dll")]

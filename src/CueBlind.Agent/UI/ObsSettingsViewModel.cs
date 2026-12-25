@@ -2,18 +2,32 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using CueBlind.Agent.Modules.Obs;
+using CueBlind.Contracts.Protection;
 
 namespace CueBlind.Agent.UI;
 
 /// <summary>One source or input of OBS in the list of what protection keeps out of the stream.</summary>
 /// <param name="kind">What it is, in the user's words.</param>
-public sealed class SourceChoice(string name, string kind, bool isProtected)
+public sealed class SourceChoice(string name, string kind, bool isProtected) : INotifyPropertyChanged
 {
+    private bool _isProtected = isProtected;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
     public string Name { get; } = name;
 
     public string Kind { get; } = kind;
 
-    public bool IsProtected { get; set; } = isProtected;
+    /// <summary>A source that can show both the camera and the screen is in two lists.</summary>
+    public bool IsProtected
+    {
+        get => _isProtected;
+        set
+        {
+            _isProtected = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsProtected)));
+        }
+    }
 }
 
 /// <summary>State of the OBS settings window. The typed password is passed in and never kept here.</summary>
@@ -26,6 +40,8 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
     private bool _isBusy;
     private bool _hasStoredPassword;
     private bool _isConfigured;
+    private bool _protectCamera;
+    private bool _protectScreen;
     private bool _muteMicrophones;
     private bool _hideSources;
     private bool _isListLoaded;
@@ -37,6 +53,8 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
         ObsSettings? settings = setup.LoadSettings();
         _portText = (settings?.Port ?? ObsWebSocketClient.DefaultPort).ToString(CultureInfo.InvariantCulture);
         _isConfigured = settings is not null;
+        _protectCamera = settings?.ProtectCamera ?? true;
+        _protectScreen = settings?.ProtectScreen ?? true;
         _muteMicrophones = settings?.MuteMicrophones ?? false;
         _hideSources = settings?.VideoMethod == ObsVideoMethod.HideSources;
         if (!string.IsNullOrEmpty(settings?.PrivacyScene))
@@ -46,7 +64,7 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
         }
 
         // Until OBS is asked, only the saved exceptions are known.
-        ShowSources(VideoSources, null, settings?.KeepVisible ?? []);
+        ShowPictures(null, settings?.KeepVisible ?? []);
         ShowSources(AudioSources, null, settings?.KeepAudible ?? []);
         ReadStoredPasswordState();
     }
@@ -55,7 +73,9 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
 
     public ObservableCollection<string> Scenes { get; } = [];
 
-    public ObservableCollection<SourceChoice> VideoSources { get; } = [];
+    public ObservableCollection<SourceChoice> CameraSources { get; } = [];
+
+    public ObservableCollection<SourceChoice> ScreenSources { get; } = [];
 
     public ObservableCollection<SourceChoice> AudioSources { get; } = [];
 
@@ -84,6 +104,18 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
         set => HideSources = !value;
     }
 
+    public bool ProtectCamera
+    {
+        get => _protectCamera;
+        set => Set(() => _protectCamera = value);
+    }
+
+    public bool ProtectScreen
+    {
+        get => _protectScreen;
+        set => Set(() => _protectScreen = value);
+    }
+
     /// <summary>Off until the user turns it on, because it also mutes speech.</summary>
     public bool MuteMicrophones
     {
@@ -101,9 +133,9 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
 
     public bool IsIdle => !_isBusy;
 
-    public string VideoSourcesHint => _hideSources
-        ? "아바타처럼 계속 내보낼 것만 체크를 빼세요. 나중에 추가한 것도 막습니다."
-        : "체크한 것이 보호 장면에 있으면 '보호 중'으로 표시하지 않습니다. 아바타처럼 계속 내보낼 것만 체크를 빼세요.";
+    public string SourcesHint => _hideSources
+        ? "계속 내보낼 것만 체크를 빼세요. 나중에 추가한 것도 막습니다."
+        : "체크한 것이 보호 장면에 있으면 '보호 중'으로 표시하지 않습니다. 계속 내보낼 것만 체크를 빼세요.";
 
     /// <summary>Shown instead of an empty list.</summary>
     public string EmptyListHint => _isListLoaded
@@ -163,26 +195,28 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
             }
 
             ObsSaveResult result = await _setup.SaveAsync(
-                port,
-                password,
-                scene,
-                _muteMicrophones,
-                _hideSources ? ObsVideoMethod.HideSources : ObsVideoMethod.SwitchScene,
-                GetExcluded(VideoSources),
-                GetExcluded(AudioSources));
+                new ObsSettings
+                {
+                    Port = port,
+                    PrivacyScene = scene,
+                    VideoMethod = _hideSources ? ObsVideoMethod.HideSources : ObsVideoMethod.SwitchScene,
+                    ProtectCamera = _protectCamera,
+                    ProtectScreen = _protectScreen,
+                    MuteMicrophones = _muteMicrophones,
+                    KeepVisible = GetExcluded(CameraSources.Concat(ScreenSources)),
+                    KeepAudible = GetExcluded(AudioSources),
+                },
+                password);
             _isConfigured = true;
             ReadStoredPasswordState();
 
             // The time makes it visible that saving again did something. The lists already show what was saved.
             var lines = new List<string> { $"저장했습니다. ({DateTime.Now:HH:mm:ss})" };
-            if (result.SourcesToHide is { Count: 0 })
+            foreach (MediaChannel channel in result.NothingToProtect)
             {
-                lines.Add("주의: 지금 장면에는 숨길 캠이나 화면이 없습니다.");
-            }
-
-            if (result.Microphones is { Count: 0 })
-            {
-                lines.Add("주의: " + ProtectionStatusPresenter.DescribeObsDetail(ObsDetailCodes.MicrophoneNotFound));
+                lines.Add(channel == MediaChannel.Audio
+                    ? "주의: " + ProtectionStatusPresenter.DescribeObsDetail(ObsDetailCodes.MicrophoneNotFound)
+                    : $"참고: 지금 장면에는 막을 {(channel == MediaChannel.Camera ? "카메라가" : "화면이")} 없습니다.");
             }
 
             if (result.IsCurrentScene)
@@ -190,10 +224,8 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
                 lines.Add("주의: 지금 방송 중인 장면을 골랐습니다. 보호를 켜도 화면이 바뀌지 않습니다.");
             }
 
-            if (result.ContentProblem is not null)
-            {
-                lines.Add("주의: " + ProtectionStatusPresenter.DescribeObsDetail(result.ContentProblem));
-            }
+            lines.AddRange(result.ContentProblems
+                .Select(problem => "주의: " + ProtectionStatusPresenter.DescribeObsDetail(problem)));
 
             if (result.HasTransitionOverride)
             {
@@ -219,11 +251,14 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
                 await _setup.RemoveAsync();
                 _isConfigured = false;
                 _selectedScene = null;
+                _protectCamera = true;
+                _protectScreen = true;
                 _muteMicrophones = false;
                 _hideSources = false;
                 _isListLoaded = false;
                 Scenes.Clear();
-                VideoSources.Clear();
+                CameraSources.Clear();
+                ScreenSources.Clear();
                 AudioSources.Clear();
                 ReadStoredPasswordState();
                 return "OBS 설정과 저장된 비밀번호를 지웠습니다. OBS의 현재 장면, 숨긴 소스, 음소거는 바꾸지 않았습니다.";
@@ -243,18 +278,42 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
 
         // Never preselect a scene the user did not choose.
         _selectedScene = previous is not null && Scenes.Contains(previous) ? previous : null;
-        ShowSources(VideoSources, list.VideoSources, GetExcluded(VideoSources));
+        ShowPictures(list.PictureSources, GetExcluded(CameraSources.Concat(ScreenSources)));
         ShowSources(AudioSources, list.AudioSources, GetExcluded(AudioSources));
         _isListLoaded = true;
     }
 
     private static string[] GetExcluded(IEnumerable<SourceChoice> choices) =>
-        [.. choices.Where(choice => !choice.IsProtected).Select(choice => choice.Name)];
+        [.. choices.Where(choice => !choice.IsProtected).Select(choice => choice.Name).Distinct()];
+
+    private void ShowPictures(IReadOnlyList<ObsInput>? found, IReadOnlyList<string> excluded)
+    {
+        var all = new List<SourceChoice>();
+        ShowSources(all, found, excluded);
+        Dictionary<string, ObsPicture> pictures =
+            (found ?? []).ToDictionary(input => input.Name, input => ObsSceneContent.GetPicture(input.Kind));
+        CameraSources.Clear();
+        ScreenSources.Clear();
+        foreach (SourceChoice choice in all)
+        {
+            // Without an answer of OBS nobody knows what it shows, so it is in both.
+            ObsPicture picture = pictures.GetValueOrDefault(choice.Name, ObsPicture.Either);
+            if (ObsSceneContent.CanShow(picture, MediaChannel.Camera))
+            {
+                CameraSources.Add(choice);
+            }
+
+            if (ObsSceneContent.CanShow(picture, MediaChannel.Screen))
+            {
+                ScreenSources.Add(choice);
+            }
+        }
+    }
 
     /// <summary>Everything is protected unless the user excluded it, also what was added to OBS since then.</summary>
     /// <param name="found">What OBS answered, or null before it was asked.</param>
     private static void ShowSources(
-        ObservableCollection<SourceChoice> choices,
+        ICollection<SourceChoice> choices,
         IReadOnlyList<ObsInput>? found,
         IReadOnlyList<string> excluded)
     {
@@ -273,7 +332,7 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
 
     private static string DescribeKind(string kind) => kind switch
     {
-        "dshow_input" or "decklink-input" => "캠",
+        "dshow_input" or "decklink-input" => "카메라",
         "monitor_capture" => "화면 캡처",
         "window_capture" => "창 캡처",
         "game_capture" => "게임 캡처",

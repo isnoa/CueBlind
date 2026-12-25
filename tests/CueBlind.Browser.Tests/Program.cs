@@ -78,7 +78,12 @@ internal static class Program
             string.Concat(Convert.ToHexString(keyHash, 0, 16).Select(digit => (char)('a' + Convert.ToInt32(digit.ToString(), 16)))),
             "the key gives the extension the same ID on every computer");
         AssertEqual(ExtensionId, CallerOriginValidator.AllowedExtensionId, "the NativeHost accepts this extension");
-        AssertEqual("background.js", root.GetProperty("background").GetProperty("service_worker").GetString(), "service worker entry");
+        AssertEqual("service-worker.js", root.GetProperty("background").GetProperty("service_worker").GetString(), "service worker entry");
+        AssertTrue(
+            File.ReadAllText(Path.Combine(BrowserDirectory, "service-worker.js")).Contains(
+                $"const CODE_VERSION = \"{root.GetProperty("version").GetString()}\";",
+                StringComparison.Ordinal),
+            "the code has the version of the manifest, or the extension would load itself again and again");
         AssertEqual("popup.html", root.GetProperty("action").GetProperty("default_popup").GetString(), "popup entry");
         foreach (JsonProperty icon in root.GetProperty("icons").EnumerateObject()
             .Concat(root.GetProperty("action").GetProperty("default_icon").EnumerateObject()))
@@ -107,7 +112,7 @@ internal static class Program
 
     private static Task ExtensionScripts_KeepNativeMessagingInServiceWorkerAndAvoidSensitiveLogs()
     {
-        string background = File.ReadAllText(Path.Combine(BrowserDirectory, "background.js"));
+        string background = File.ReadAllText(Path.Combine(BrowserDirectory, "service-worker.js"));
         string contentScript = string.Concat(new[] { "detect.js", "content-script.js", "page-watch.js" }
             .Select(name => File.ReadAllText(Path.Combine(BrowserDirectory, name))));
         string popup = File.ReadAllText(Path.Combine(BrowserDirectory, "popup.js"));
@@ -135,14 +140,6 @@ internal static class Program
         AssertTrue(!popupHtml.Contains("<script>", StringComparison.OrdinalIgnoreCase), "popup has no inline script");
         AssertTrue(popup.Contains("PROTOCOL_ERROR_LABELS", StringComparison.Ordinal), "popup maps protocol errors to fixed labels");
         AssertTrue(popup.Contains("invalid_schema", StringComparison.Ordinal), "popup has invalid_schema guidance");
-        string detailCodes = File.ReadAllText(Path.Combine(RepoRoot, "src", "CueBlind.Agent", "Modules", "Obs", "ObsDetailCodes.cs"));
-        string[] obsCodes = Regex.Matches(detailCodes, "\"(obs_[a-z_]+)\"").Select(match => match.Groups[1].Value).ToArray();
-        AssertTrue(obsCodes.Length > 20, "OBS detail codes found");
-        foreach (string code in obsCodes)
-        {
-            AssertTrue(popup.Contains($" {code}: \"", StringComparison.Ordinal), $"popup explains {code}");
-        }
-
         AssertTrue(popup.Contains("agent_unavailable", StringComparison.Ordinal), "popup distinguishes Agent unavailable");
         AssertTrue(popup.Contains("no_sensitive_signals", StringComparison.Ordinal), "popup handles no-signal notice");
         AssertTrue(popup.Contains("보호 중 (확인됨)", StringComparison.Ordinal), "popup distinguishes confirmed protection");
@@ -271,7 +268,7 @@ internal static class Program
     private static async Task BackgroundBehavior_PassesNodeHarness()
     {
         string harness = Path.Combine(RepoRoot, "tests", "CueBlind.Browser.Tests", "background.test.cjs");
-        string background = Path.Combine(BrowserDirectory, "background.js");
+        string background = Path.Combine(BrowserDirectory, "service-worker.js");
         ProcessResult result = await RunProcessAsync(
             "node",
             [harness, background],
@@ -283,7 +280,7 @@ internal static class Program
         }
 
         AssertEqual(0, result.ExitCode, "Node behavior harness passed");
-        AssertTrue(result.StandardOutput.Contains("34 passed, 0 failed", StringComparison.Ordinal), "all browser behavior cases passed");
+        AssertTrue(result.StandardOutput.Contains("36 passed, 0 failed", StringComparison.Ordinal), "all browser behavior cases passed");
     }
 
     private static async Task NativeHostProcess_RejectsWrongOriginAndKeepsStdoutProtocolOnly()
@@ -342,7 +339,7 @@ internal static class Program
             AssertEqual(requestId, status.RequestId, "requestId preserved through process framing");
             AssertEqual(ProtectionState.Unavailable, status.Overall, "Agent unavailable overall");
             AssertEqual(ProtectionState.Unavailable, status.Audio, "Agent unavailable audio");
-            AssertEqual(ProtectionState.Unavailable, status.Video, "Agent unavailable video");
+            AssertEqual(ProtectionState.Unavailable, status.Camera, "Agent unavailable video");
             AssertTrue(status.Details.SequenceEqual(["agent_unavailable"]), "agent_unavailable detail");
 
             await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));

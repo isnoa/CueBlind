@@ -9,7 +9,7 @@ public static class ProtocolErrorMessages
         {
             ProtocolErrorCode.InvalidJson => "Message is not valid JSON.",
             ProtocolErrorCode.InvalidSchema => "Message contains an unknown or invalid field.",
-            ProtocolErrorCode.UnsupportedProtocolVersion => "Unsupported schema version. Current version is 1.",
+            ProtocolErrorCode.UnsupportedProtocolVersion => "Unsupported schema version. Current version is 2.",
             ProtocolErrorCode.UnknownMessageType => "Message type is not allowed.",
             ProtocolErrorCode.MessageTooLarge => "Message exceeds the 16384-byte limit.",
             ProtocolErrorCode.InvalidRequestId => "Request ID is missing or invalid.",

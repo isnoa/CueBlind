@@ -6,42 +6,48 @@ namespace CueBlind.Agent.Settings;
 
 public sealed record AgentSettings
 {
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2;
 
     public int Version { get; }
 
     public ProtectionMode Mode { get; }
 
-    public bool AudioProtectionEnabled { get; }
+    public bool CameraProtectionEnabled { get; }
 
-    public bool VideoProtectionEnabled { get; }
+    public bool ScreenProtectionEnabled { get; }
+
+    public bool AudioProtectionEnabled { get; }
 
     public ProtectionAllowlist Allowlist { get; }
 
     public static AgentSettings Default { get; } = Create(
         ProtectionMode.Manual,
+        cameraProtectionEnabled: false,
+        screenProtectionEnabled: false,
         audioProtectionEnabled: false,
-        videoProtectionEnabled: false,
         ProtectionAllowlist.Create(Array.Empty<ProtectionTarget>()));
 
     private AgentSettings(
         int version,
         ProtectionMode mode,
+        bool cameraProtectionEnabled,
+        bool screenProtectionEnabled,
         bool audioProtectionEnabled,
-        bool videoProtectionEnabled,
         ProtectionAllowlist allowlist)
     {
         Version = version;
         Mode = mode;
+        CameraProtectionEnabled = cameraProtectionEnabled;
+        ScreenProtectionEnabled = screenProtectionEnabled;
         AudioProtectionEnabled = audioProtectionEnabled;
-        VideoProtectionEnabled = videoProtectionEnabled;
         Allowlist = allowlist;
     }
 
     public static AgentSettings Create(
         ProtectionMode mode,
+        bool cameraProtectionEnabled,
+        bool screenProtectionEnabled,
         bool audioProtectionEnabled,
-        bool videoProtectionEnabled,
         ProtectionAllowlist allowlist)
     {
         if (!Enum.IsDefined(mode))
@@ -54,8 +60,9 @@ public sealed record AgentSettings
         return new AgentSettings(
             CurrentVersion,
             mode,
+            cameraProtectionEnabled,
+            screenProtectionEnabled,
             audioProtectionEnabled,
-            videoProtectionEnabled,
             allowlist);
     }
 
@@ -64,8 +71,9 @@ public sealed record AgentSettings
         ArgumentNullException.ThrowIfNull(policy);
         return Create(
             policy.Mode,
+            policy.CameraProtectionEnabled,
+            policy.ScreenProtectionEnabled,
             policy.AudioProtectionEnabled,
-            policy.VideoProtectionEnabled,
             policy.Allowlist);
     }
 
@@ -73,8 +81,9 @@ public sealed record AgentSettings
     {
         return ProtectionPolicy.Create(
             Mode,
+            CameraProtectionEnabled,
+            ScreenProtectionEnabled,
             AudioProtectionEnabled,
-            VideoProtectionEnabled,
             Allowlist);
     }
 }

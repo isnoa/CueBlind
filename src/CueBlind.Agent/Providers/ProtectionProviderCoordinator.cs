@@ -56,11 +56,9 @@ public sealed class ProtectionProviderCoordinator : IAsyncDisposable, IDisposabl
         }
 
         _providers = byChannel.Values.ToList();
-        _channels = new Dictionary<MediaChannel, ChannelRuntime>
-        {
-            [MediaChannel.Audio] = new ChannelRuntime(MediaChannel.Audio, byChannel.GetValueOrDefault(MediaChannel.Audio)),
-            [MediaChannel.Video] = new ChannelRuntime(MediaChannel.Video, byChannel.GetValueOrDefault(MediaChannel.Video)),
-        };
+        _channels = Enum.GetValues<MediaChannel>().ToDictionary(
+            channel => channel,
+            channel => new ChannelRuntime(channel, byChannel.GetValueOrDefault(channel)));
     }
 
     public Task StartAsync(CancellationToken cancellationToken = default)
@@ -845,10 +843,7 @@ public sealed class ProtectionProviderCoordinator : IAsyncDisposable, IDisposabl
         }
 
         return observation.Evidence.IsDeactivationConfirmed
-            ? ProtectionChannelObservation.AttentionRequired(
-                channel == MediaChannel.Audio
-                    ? ProtectionProviderDetailCodes.AudioDisabledByUser
-                    : ProtectionProviderDetailCodes.VideoDisabledByUser)
+            ? ProtectionChannelObservation.AttentionRequired(ProtectionProviderDetailCodes.DisabledByUser(channel))
             : observation;
     }
 

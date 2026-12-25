@@ -13,25 +13,23 @@ public sealed class ObsSetupException(string detail, Exception? innerException =
     public string Detail { get; } = detail;
 }
 
-/// <param name="VideoSources">Everything that can show the camera or the screen, cameras first.</param>
+/// <param name="PictureSources">Everything that can show the camera or the screen.</param>
 /// <param name="AudioSources">Everything that can pick up the room.</param>
 public sealed record ObsSceneList(
     IReadOnlyList<string> Scenes,
     string CurrentScene,
-    IReadOnlyList<ObsInput> VideoSources,
+    IReadOnlyList<ObsInput> PictureSources,
     IReadOnlyList<ObsInput> AudioSources);
 
 /// <summary>Conditions the user should know about; none of them prevents saving.</summary>
-/// <param name="ContentProblem">A fixed detail when the scene shows a camera or could show one.</param>
-/// <param name="SourcesToHide">Sources of the current scene that would be hidden, or null when the scene is switched.</param>
-/// <param name="Microphones">Inputs that audio protection will mute, or null when it is not used.</param>
+/// <param name="ContentProblems">Fixed details when the scene shows a camera or the screen, or could show one.</param>
+/// <param name="NothingToProtect">Chosen channels without a source that would be hidden or muted now.</param>
 public sealed record ObsSaveResult(
     bool IsCurrentScene,
     bool HasTransitionOverride,
     bool StudioModeEnabled,
-    string? ContentProblem = null,
-    IReadOnlyList<string>? Microphones = null,
-    IReadOnlyList<string>? SourcesToHide = null);
+    IReadOnlyList<string> ContentProblems,
+    IReadOnlyList<MediaChannel> NothingToProtect);
 
 /// <summary>
 /// Saves the OBS connection, password and protection targets. Runs only for an explicit action in the
@@ -40,7 +38,8 @@ public sealed record ObsSaveResult(
 public sealed class ObsSetupService
 {
     /// <summary>The target names the browser popup asks for.</summary>
-    public const string TargetId = "obs_profile";
+    public const string CameraTargetId = "obs_camera";
+    public const string ScreenTargetId = "obs_screen";
     public const string AudioTargetId = "obs_microphones";
 
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(3);
@@ -70,6 +69,26 @@ public sealed class ObsSetupService
         _restore = restore;
     }
 
+    /// <summary>The targets of the camera and the screen.</summary>
+    public static IEnumerable<ProtectionTarget> CreatePictureTargets() =>
+        [CreateTarget(MediaChannel.Camera), CreateTarget(MediaChannel.Screen)];
+
+    private static ProtectionTarget CreateTarget(MediaChannel channel) => ProtectionTarget.Create(
+        GetTargetId(channel),
+        ObsProtectionProvider.TargetApplicationId,
+        channel == MediaChannel.Audio
+            ? ObsAudioProtectionProvider.TargetMediaPath
+            : ObsVideoProtectionProvider.GetTargetMediaPath(channel),
+        channel);
+
+    private static string GetTargetId(MediaChannel channel) => channel switch
+    {
+        MediaChannel.Camera => CameraTargetId,
+        MediaChannel.Screen => ScreenTargetId,
+        MediaChannel.Audio => AudioTargetId,
+        _ => throw new ArgumentOutOfRangeException(nameof(channel)),
+    };
+
     public ObsSettings? LoadSettings()
     {
         return _settings.TryLoad(out ObsSettings? settings) == ObsSettingsStatus.Loaded ? settings : null;
@@ -92,82 +111,37 @@ public sealed class ObsSetupService
     }
 
     /// <summary>Saves only after OBS accepted the password and confirmed that the scene exists.</summary>
-    /// <param name="privacyScene">May be empty when sources are hidden instead.</param>
-    /// <param name="muteMicrophones">Whether the user allows audio protection to mute the microphones.</param>
-    /// <param name="keepVisible">Sources that protection leaves visible.</param>
-    /// <param name="keepAudible">Inputs that protection does not mute.</param>
-    public async Task<ObsSaveResult> SaveAsync(
-        int port,
-        string? password,
-        string privacyScene,
-        bool muteMicrophones = false,
-        ObsVideoMethod videoMethod = ObsVideoMethod.SwitchScene,
-        IReadOnlyList<string>? keepVisible = null,
-        IReadOnlyList<string>? keepAudible = null)
+    /// <param name="settings">The privacy scene may be empty when sources are hidden instead.</param>
+    /// <param name="password">Typed password, or null to use the stored one.</param>
+    public async Task<ObsSaveResult> SaveAsync(ObsSettings settings, string? password)
     {
-        ArgumentNullException.ThrowIfNull(privacyScene);
-        keepVisible ??= [];
-        keepAudible ??= [];
-        bool switchesScene = videoMethod == ObsVideoMethod.SwitchScene;
+        ArgumentNullException.ThrowIfNull(settings);
+        bool switchesScene = settings.VideoMethod == ObsVideoMethod.SwitchScene;
         if (switchesScene)
         {
-            ArgumentException.ThrowIfNullOrEmpty(privacyScene);
+            ArgumentException.ThrowIfNullOrEmpty(settings.PrivacyScene);
+        }
+
+        MediaChannel[] chosen = [.. Enum.GetValues<MediaChannel>().Where(settings.Protects)];
+        if (chosen.Length == 0)
+        {
+            throw new ObsSetupException(ObsDetailCodes.NothingSelected);
         }
 
         ObsRestoreRecord record = _restore.Current;
-        if (record.Port == port
-            && ((!muteMicrophones && record.MutedInputs.Count > 0)
+        if (record.Port == settings.Port
+            && (Enum.GetValues<MediaChannel>().Any(channel => !settings.Protects(channel) && record.HasChanged(channel))
                 || (record.PreviousScene is not null
                     && LoadSettings() is { VideoMethod: ObsVideoMethod.SwitchScene } previous
-                    && (!switchesScene || previous.PrivacyScene != privacyScene))))
+                    && (!switchesScene || previous.PrivacyScene != settings.PrivacyScene))))
         {
-            // Nothing could unmute the microphones or return to the scene afterwards.
+            // Nothing could show or unmute it, or return to the scene afterwards.
             throw new ObsSetupException(ObsDetailCodes.ProtectionActive);
         }
 
-        ObsSaveResult result = await ConnectAsync(port, password, async client =>
-        {
-            string current = await client.GetCurrentProgramSceneAsync().ConfigureAwait(false);
-            IReadOnlyList<string> scenes = await client.GetSceneNamesAsync().ConfigureAwait(false);
-            if (switchesScene && !scenes.Contains(privacyScene, StringComparer.Ordinal))
-            {
-                throw new ObsSetupException(ObsDetailCodes.SceneNotFound);
-            }
-
-            // Protection that leaves everything as it is must not be shown as protection.
-            if (!switchesScene
-                && await ObsSceneContent.FindInputsAsync(client).ConfigureAwait(false) is { Count: > 0 } sources
-                && sources.All(source => keepVisible.Contains(source.Name)))
-            {
-                throw new ObsSetupException(ObsDetailCodes.NoSourceSelected);
-            }
-
-            IReadOnlyList<ObsMicrophone> microphones = muteMicrophones
-                ? await ObsMicrophones.FindAsync(client).ConfigureAwait(false)
-                : [];
-            if (microphones.Count > 0 && microphones.All(found => keepAudible.Contains(found.Name)))
-            {
-                throw new ObsSetupException(ObsDetailCodes.NoMicrophoneSelected);
-            }
-
-            return new ObsSaveResult(
-                switchesScene && current == privacyScene,
-                await client.HasTransitionOverrideAsync(switchesScene ? privacyScene : current).ConfigureAwait(false),
-                await client.GetStudioModeEnabledAsync().ConfigureAwait(false),
-                switchesScene
-                    ? await ObsSceneContent
-                        .FindPrivacySceneProblemAsync(client, privacyScene, keepVisible)
-                        .ConfigureAwait(false)
-                    : null,
-                muteMicrophones
-                    ? [.. microphones.Select(found => found.Name).Except(keepAudible)]
-                    : null,
-                switchesScene
-                    ? null
-                    : [.. (await ObsSceneContent.FindExposedAsync(client, current).ConfigureAwait(false))
-                        .Select(found => found.Item.SourceName)
-                        .Except(keepVisible)]);
-        }).ConfigureAwait(false);
+        ObsSaveResult result = await ConnectAsync(
+                settings.Port, password, client => CheckAsync(client, settings, chosen))
+            .ConfigureAwait(false);
 
         if (!string.IsNullOrEmpty(password))
         {
@@ -178,36 +152,103 @@ public sealed class ObsSetupService
             });
         }
 
-        bool saved = _settings.TrySave(new ObsSettings
-            {
-                Port = port,
-                PrivacyScene = privacyScene,
-                VideoMethod = videoMethod,
-                MuteMicrophones = muteMicrophones,
-                KeepVisible = keepVisible,
-                KeepAudible = keepAudible,
-            })
-            && _policy.RegisterTarget(ProtectionTarget.Create(
-                TargetId,
-                ObsProtectionProvider.TargetApplicationId,
-                ObsVideoProtectionProvider.TargetMediaPath,
-                MediaChannel.Video))
-            && (muteMicrophones
-                ? _policy.RegisterTarget(ProtectionTarget.Create(
-                    AudioTargetId,
-                    ObsProtectionProvider.TargetApplicationId,
-                    ObsAudioProtectionProvider.TargetMediaPath,
-                    MediaChannel.Audio))
-                : RemoveAudioTarget());
+        bool saved = _settings.TrySave(settings);
+        foreach (MediaChannel channel in Enum.GetValues<MediaChannel>())
+        {
+            saved = saved
+                && (chosen.Contains(channel) ? _policy.RegisterTarget(CreateTarget(channel)) : RemoveTarget(channel));
+        }
+
         await RefreshAsync().ConfigureAwait(false);
         return saved ? result : throw new ObsSetupException(ObsDetailCodes.SettingsSaveFailed);
+    }
+
+    private static async Task<ObsSaveResult> CheckAsync(
+        ObsWebSocketClient client,
+        ObsSettings settings,
+        IReadOnlyList<MediaChannel> chosen)
+    {
+        bool switchesScene = settings.VideoMethod == ObsVideoMethod.SwitchScene;
+        string current = await client.GetCurrentProgramSceneAsync().ConfigureAwait(false);
+        IReadOnlyList<string> scenes = await client.GetSceneNamesAsync().ConfigureAwait(false);
+        if (switchesScene && !scenes.Contains(settings.PrivacyScene, StringComparer.Ordinal))
+        {
+            throw new ObsSetupException(ObsDetailCodes.SceneNotFound);
+        }
+
+        MediaChannel[] pictures = [.. chosen.Where(channel => channel != MediaChannel.Audio)];
+        var problems = new List<string>();
+        var nothing = new List<MediaChannel>();
+        if (switchesScene)
+        {
+            foreach (MediaChannel channel in pictures)
+            {
+                if (await ObsSceneContent
+                    .FindPrivacySceneProblemAsync(client, settings.PrivacyScene, channel, settings.KeepVisible)
+                    .ConfigureAwait(false) is { } problem)
+                {
+                    problems.Add(problem);
+                }
+            }
+        }
+        else
+        {
+            IReadOnlyList<ObsInput> inputs = await ObsSceneContent.FindInputsAsync(client).ConfigureAwait(false);
+            IReadOnlyList<ObsExposedItem> visible =
+                await ObsSceneContent.FindExposedAsync(client, current).ConfigureAwait(false);
+            ObsInput[] sources =
+            [
+                .. inputs.Where(input => pictures.Any(channel =>
+                    ObsSceneContent.CanShow(ObsSceneContent.GetPicture(input.Kind), channel))),
+            ];
+            if (sources.Length > 0 && sources.All(source => settings.KeepVisible.Contains(source.Name)))
+            {
+                // Nothing would ever be kept back. For only one of the two that is a choice, shown as such.
+                throw new ObsSetupException(ObsDetailCodes.NoSourceSelected);
+            }
+
+            foreach (MediaChannel channel in pictures)
+            {
+                if (!visible.Any(found =>
+                    found.CanShow(channel) && !settings.KeepVisible.Contains(found.Item.SourceName)))
+                {
+                    nothing.Add(channel);
+                }
+            }
+        }
+
+        if (settings.MuteMicrophones)
+        {
+            IReadOnlyList<ObsMicrophone> microphones = await ObsMicrophones.FindAsync(client).ConfigureAwait(false);
+            if (microphones.Count == 0)
+            {
+                nothing.Add(MediaChannel.Audio);
+            }
+            else if (microphones.All(found => settings.KeepAudible.Contains(found.Name)))
+            {
+                throw new ObsSetupException(ObsDetailCodes.NoMicrophoneSelected);
+            }
+        }
+
+        return new ObsSaveResult(
+            switchesScene && pictures.Length > 0 && current == settings.PrivacyScene,
+            pictures.Length > 0 && await client
+                .HasTransitionOverrideAsync(switchesScene ? settings.PrivacyScene : current)
+                .ConfigureAwait(false),
+            pictures.Length > 0 && await client.GetStudioModeEnabledAsync().ConfigureAwait(false),
+            problems,
+            nothing);
     }
 
     /// <summary>Removes everything saved by this service. Scenes, hidden sources and mutes in OBS stay as they are.</summary>
     public async Task RemoveAsync()
     {
-        bool removed = _policy.RemoveTarget(TargetId) & RemoveAudioTarget();
-        _policy.SetChannelSelection(MediaChannel.Video, protectionEnabled: false);
+        bool removed = true;
+        foreach (MediaChannel channel in Enum.GetValues<MediaChannel>())
+        {
+            removed &= RemoveTarget(channel);
+        }
+
         removed &= _settings.TryDelete() & _restore.TryClear();
         try
         {
@@ -228,10 +269,11 @@ public sealed class ObsSetupService
         }
     }
 
-    private bool RemoveAudioTarget()
+    private bool RemoveTarget(MediaChannel channel)
     {
-        bool removed = _policy.RemoveTarget(AudioTargetId);
-        _policy.SetChannelSelection(MediaChannel.Audio, protectionEnabled: false);
+        bool removed = _policy.RemoveTarget(GetTargetId(channel));
+        _policy.SetChannelSelection(channel, protectionEnabled: false);
+        _restore.SetProtected(channel, false);
         return removed;
     }
 
@@ -272,9 +314,8 @@ public sealed class ObsSetupService
 
     private async Task RefreshAsync()
     {
-        await Task.WhenAll(
-            _coordinator.RefreshChannelAsync(MediaChannel.Video).AsTask(),
-            _coordinator.RefreshChannelAsync(MediaChannel.Audio).AsTask()).ConfigureAwait(false);
+        await Task.WhenAll(Enum.GetValues<MediaChannel>()
+            .Select(channel => _coordinator.RefreshChannelAsync(channel).AsTask())).ConfigureAwait(false);
         _policy.RefreshStatus();
     }
 }

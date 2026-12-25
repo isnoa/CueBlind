@@ -469,8 +469,19 @@ public static class ProtectionProviderDetailCodes
     public const string Quarantined = "provider_quarantined";
     public const string InitializationPending = "provider_initialization_pending";
     public const string DeactivationUnconfirmed = "provider_deactivation_unconfirmed";
-    public const string AudioDisabledByUser = "audio_protection_disabled_by_user";
-    public const string VideoDisabledByUser = "video_protection_disabled_by_user";
+
+    public static string NotConfigured(MediaChannel channel) => $"{GetName(channel)}_protection_not_configured";
+
+    public static string DisabledByUser(MediaChannel channel) => $"{GetName(channel)}_protection_disabled_by_user";
+
+    /// <summary>The name of a channel in detail codes and in messages.</summary>
+    public static string GetName(MediaChannel channel) => channel switch
+    {
+        MediaChannel.Camera => "camera",
+        MediaChannel.Screen => "screen",
+        MediaChannel.Audio => "audio",
+        _ => throw new ArgumentOutOfRangeException(nameof(channel)),
+    };
 }
 
 internal static class ProtectionProviderIdentifiers

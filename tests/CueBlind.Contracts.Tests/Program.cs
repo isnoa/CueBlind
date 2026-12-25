@@ -70,7 +70,7 @@ internal static class Program
                 "obs_video",
                 "obs64.exe",
                 "obs.filter.video_privacy",
-                MediaChannel.Video),
+                MediaChannel.Camera),
         ]);
     }
 
@@ -137,12 +137,13 @@ internal static class Program
     private static void ProtectionStatus_AggregatesIndependentChannels()
     {
         ProtectionStatus status = ProtectionStatus.Create(
-            ProtectionObservation.Confirmed(ProtectionState.Protected),
             ProtectionObservation.Unconfirmed(ProtectionState.Unavailable),
+            ProtectionObservation.Unconfirmed(ProtectionState.Unavailable),
+            ProtectionObservation.Confirmed(ProtectionState.Protected),
             ["video_output_not_configured"]);
 
         AssertEqual(ProtectionState.Protected, status.Audio.State, "audio state is independent");
-        AssertEqual(ProtectionState.Unavailable, status.Video.State, "video state is independent");
+        AssertEqual(ProtectionState.Unavailable, status.Camera.State, "video state is independent");
         AssertEqual(ProtectionState.PartiallyProtected, status.Overall, "protected audio + unavailable video");
         AssertEqual(ProtectionState.PartiallyProtected, ProtectionStatus.Aggregate(
             ProtectionState.Protected,
@@ -165,13 +166,13 @@ internal static class Program
     {
         ProtectionObservation ok = ProtectionObservation.Unconfirmed(ProtectionState.Unknown);
         AssertThrows<ContractValidationException>(
-            () => ProtectionStatus.Create(ok, ok, ["invalid detail"]),
+            () => ProtectionStatus.Create(ok, ok, ok, ["invalid detail"]),
             "detail code with whitespace");
         AssertThrows<ContractValidationException>(
-            () => ProtectionStatus.Create(ok, ok, Enumerable.Repeat("ok_code", 33)),
+            () => ProtectionStatus.Create(ok, ok, ok, Enumerable.Repeat("ok_code", 33)),
             "too many details");
         AssertThrows<ArgumentNullException>(
-            () => ProtectionStatus.Create(null!, ok),
+            () => ProtectionStatus.Create(ok, ok, null!),
             "null audio observation");
     }
 
@@ -179,28 +180,36 @@ internal static class Program
     {
         ProtectionPolicy policy = ProtectionPolicy.Create(
             ProtectionMode.Automatic,
+            cameraProtectionEnabled: false,
+            screenProtectionEnabled: false,
             audioProtectionEnabled: false,
-            videoProtectionEnabled: false,
             CreateAllowlist());
 
-        ProtectionPolicy audioOnly = policy.WithUserSelection(true, false);
+        ProtectionPolicy audioOnly = policy.WithChannel(MediaChannel.Camera, false).WithChannel(MediaChannel.Audio, true);
         AssertTrue(audioOnly.AudioProtectionEnabled, "audio enabled");
-        AssertTrue(!audioOnly.VideoProtectionEnabled, "video remains disabled");
+        AssertTrue(!audioOnly.CameraProtectionEnabled, "video remains disabled");
 
-        ProtectionPolicy videoOnly = policy.WithUserSelection(false, true);
+        ProtectionPolicy videoOnly = policy.WithChannel(MediaChannel.Camera, true).WithChannel(MediaChannel.Audio, false);
         AssertTrue(!videoOnly.AudioProtectionEnabled, "audio remains disabled");
-        AssertTrue(videoOnly.VideoProtectionEnabled, "video enabled");
+        AssertTrue(videoOnly.CameraProtectionEnabled, "video enabled");
 
-        ProtectionPolicy both = policy.WithUserSelection(true, true);
-        AssertTrue(both.AudioProtectionEnabled && both.VideoProtectionEnabled, "both enabled");
+        ProtectionPolicy both = policy.WithChannel(MediaChannel.Camera, true).WithChannel(MediaChannel.Audio, true);
+        AssertTrue(both.AudioProtectionEnabled && both.CameraProtectionEnabled, "both enabled");
+        AssertTrue(!both.ScreenProtectionEnabled && !both.IsEnabled(MediaChannel.Screen), "the screen is chosen on its own");
+        ProtectionPolicy screenOnly = policy.WithChannel(MediaChannel.Screen, true);
+        AssertTrue(
+            screenOnly is { ScreenProtectionEnabled: true, CameraProtectionEnabled: false, AudioProtectionEnabled: false },
+            "and nothing else with it");
+        AssertTrue(screenOnly.IsAnyEnabled && !policy.IsAnyEnabled, "something is on");
     }
 
     private static void Policy_ManualModeRequiresUserAttention()
     {
         ProtectionPolicy policy = ProtectionPolicy.Create(
             ProtectionMode.Manual,
+            cameraProtectionEnabled: true,
+            screenProtectionEnabled: true,
             audioProtectionEnabled: true,
-            videoProtectionEnabled: true,
             CreateAllowlist());
 
         PolicyDecision decision = policy.EvaluateSensitiveContext(CreateDetection(), "obs_profile");
@@ -223,28 +232,31 @@ internal static class Program
 
         ProtectionPolicy audioOnly = ProtectionPolicy.Create(
             ProtectionMode.Automatic,
+            cameraProtectionEnabled: false,
+            screenProtectionEnabled: false,
             audioProtectionEnabled: true,
-            videoProtectionEnabled: false,
             allowlist);
         PolicyDecision audioDecision = audioOnly.EvaluateSensitiveContext(detection, "obs_profile");
         AssertTrue(audioDecision.TargetAllowed, "target allowed");
         AssertTrue(audioDecision.AudioProtectionRequested, "audio requested automatically");
-        AssertTrue(!audioDecision.VideoProtectionRequested, "video not requested when disabled");
+        AssertTrue(!audioDecision.CameraProtectionRequested, "video not requested when disabled");
         AssertTrue(!audioDecision.RequiresUserAttention, "enabled automatic protection needs no prompt");
 
         ProtectionPolicy videoOnly = ProtectionPolicy.Create(
             ProtectionMode.Automatic,
+            cameraProtectionEnabled: true,
+            screenProtectionEnabled: true,
             audioProtectionEnabled: false,
-            videoProtectionEnabled: true,
             allowlist);
         PolicyDecision videoDecision = videoOnly.EvaluateSensitiveContext(detection, "obs_profile");
         AssertTrue(!videoDecision.AudioProtectionRequested, "audio not requested when disabled");
-        AssertTrue(videoDecision.VideoProtectionRequested, "video requested automatically");
+        AssertTrue(videoDecision.CameraProtectionRequested, "video requested automatically");
 
         ProtectionPolicy disabled = ProtectionPolicy.Create(
             ProtectionMode.Automatic,
+            cameraProtectionEnabled: false,
+            screenProtectionEnabled: false,
             audioProtectionEnabled: false,
-            videoProtectionEnabled: false,
             allowlist);
         PolicyDecision disabledDecision = disabled.EvaluateSensitiveContext(detection, "obs_profile");
         AssertTrue(!disabledDecision.AnyProtectionRequested, "disabled channels request nothing");
@@ -269,8 +281,9 @@ internal static class Program
     {
         ProtectionPolicy policy = ProtectionPolicy.Create(
             ProtectionMode.Automatic,
+            cameraProtectionEnabled: true,
+            screenProtectionEnabled: true,
             audioProtectionEnabled: true,
-            videoProtectionEnabled: true,
             CreateAllowlist());
 
         PolicyDecision decision = policy.EvaluateSensitiveContext(CreateDetection(), "unregistered_target");
@@ -279,7 +292,7 @@ internal static class Program
         AssertTrue(decision.RequiresUserAttention, "denied target requires attention");
 
         AssertThrows<ArgumentNullException>(
-            () => ProtectionPolicy.Create(ProtectionMode.Automatic, true, false, null!),
+            () => ProtectionPolicy.Create(ProtectionMode.Automatic, false, false, true, null!),
             "null allowlist");
     }
 
@@ -325,7 +338,7 @@ internal static class Program
             "target ID with different application is not equal");
         AssertTrue(allowlist.IsAllowed("obs64.exe", "obs.scene.privacy", MediaChannel.Audio), "app/path allowed");
         AssertTrue(!allowlist.IsAllowed("obs64.exe", "obs.scene.other", MediaChannel.Audio), "unknown path denied");
-        AssertTrue(!allowlist.IsAllowed("obs64.exe", "obs.scene.privacy", MediaChannel.Video), "wrong channel denied");
+        AssertTrue(!allowlist.IsAllowed("obs64.exe", "obs.scene.privacy", MediaChannel.Camera), "wrong channel denied");
 
         AssertThrows<ContractValidationException>(
             () => ProtectionAllowlist.Create([target, target]),
@@ -399,7 +412,7 @@ internal static class Program
         ProtocolParseResult detectedResult = ProtocolCodec.Parse(ProtocolCodec.Serialize(detected));
         AssertTrue(detectedResult.IsSuccess && detectedResult.Message is SensitiveContextDetectedMessage, "detected parsed");
         var parsedDetected = (SensitiveContextDetectedMessage)detectedResult.Message!;
-        AssertEqual(1, parsedDetected.SchemaVersion, "schema version");
+        AssertEqual(2, parsedDetected.SchemaVersion, "schema version");
         AssertEqual("sensitive_context.detected", parsedDetected.Type, "detected type");
         AssertEqual("req-1", parsedDetected.RequestId, "detected request ID");
         AssertEqual("https://example.test", parsedDetected.Origin, "detected origin");
@@ -419,20 +432,21 @@ internal static class Program
         ProtectionSetMessage set = ProtectionSetMessage.Create(
             "req-2",
             "obs_profile",
+            cameraProtection: false,
+            screenProtection: false,
             audioProtection: true,
-            videoProtection: false,
             ProtectionSetSource.UserAction);
         ProtocolParseResult setResult = ProtocolCodec.Parse(ProtocolCodec.Serialize(set));
         AssertTrue(setResult.IsSuccess && setResult.Message is ProtectionSetMessage, "set parsed");
         var parsedSet = (ProtectionSetMessage)setResult.Message!;
         AssertEqual("obs_profile", parsedSet.Target, "target preserved");
         AssertTrue(parsedSet.AudioProtection, "audio preserved");
-        AssertTrue(!parsedSet.VideoProtection, "video preserved");
+        AssertTrue(!parsedSet.CameraProtection, "video preserved");
         AssertEqual(ProtectionSetSource.UserAction, parsedSet.Source, "source preserved");
 
         byte[] queryBytes = ProtocolCodec.Serialize(ProtectionQueryMessage.Create("req-query"));
         AssertEqual(
-            """{"schemaVersion":1,"type":"protection.query","requestId":"req-query"}""",
+            """{"schemaVersion":2,"type":"protection.query","requestId":"req-query"}""",
             Encoding.UTF8.GetString(queryBytes),
             "query carries only the envelope");
         ProtocolParseResult queryResult = ProtocolCodec.Parse(queryBytes);
@@ -440,8 +454,9 @@ internal static class Program
         AssertEqual("req-query", queryResult.Message!.RequestId, "query request ID preserved");
 
         ProtectionStatus status = ProtectionStatus.Create(
-            ProtectionObservation.Confirmed(ProtectionState.Protected),
             ProtectionObservation.Unconfirmed(ProtectionState.AttentionRequired),
+            ProtectionObservation.Unconfirmed(ProtectionState.AttentionRequired),
+            ProtectionObservation.Confirmed(ProtectionState.Protected),
             ["video_output_not_configured"]);
         ProtectionStatusMessage statusMessage = ProtectionStatusMessage.Create("req-3", status);
         ProtocolParseResult statusResult = ProtocolCodec.Parse(ProtocolCodec.Serialize(statusMessage));
@@ -449,7 +464,7 @@ internal static class Program
         var parsedStatus = (ProtectionStatusMessage)statusResult.Message!;
         AssertEqual(ProtectionState.PartiallyProtected, parsedStatus.Overall, "overall preserved");
         AssertEqual(ProtectionState.Protected, parsedStatus.Audio, "audio preserved");
-        AssertEqual(ProtectionState.AttentionRequired, parsedStatus.Video, "video preserved");
+        AssertEqual(ProtectionState.AttentionRequired, parsedStatus.Camera, "video preserved");
         AssertTrue(parsedStatus.Details.SequenceEqual(["video_output_not_configured"]), "details preserved");
 
         string serialized = Encoding.UTF8.GetString(ProtocolCodec.Serialize(statusMessage));
@@ -460,20 +475,22 @@ internal static class Program
     private static void ProtectionStatusMessage_PublicFactoryRequiresStatus()
     {
         ProtectionStatus status = ProtectionStatus.Create(
-            ProtectionObservation.Confirmed(ProtectionState.Protected),
             ProtectionObservation.Unconfirmed(ProtectionState.AttentionRequired),
+            ProtectionObservation.Unconfirmed(ProtectionState.AttentionRequired),
+            ProtectionObservation.Confirmed(ProtectionState.Protected),
             ["video_needs_action"]);
         ProtectionStatusMessage message = ProtectionStatusMessage.Create("req-status", status);
         AssertEqual(ProtectionState.PartiallyProtected, message.Overall, "message uses status aggregate");
 
         AssertThrows<ContractValidationException>(
             () => ProtectionStatus.Create(
-                ProtectionObservation.Unconfirmed(ProtectionState.Protected),
-                ProtectionObservation.Unconfirmed(ProtectionState.Unknown)),
+                ProtectionObservation.Unconfirmed(ProtectionState.Unknown),
+                ProtectionObservation.Unconfirmed(ProtectionState.Unknown),
+                ProtectionObservation.Unconfirmed(ProtectionState.Protected)),
             "unconfirmed protected status cannot be created for message");
 
         const string trustedWire =
-            """{"schemaVersion":1,"type":"protection.status","requestId":"req-wire","overall":"partially_protected","audio":"protected","video":"attention_required","details":[]}""";
+            """{"schemaVersion":2,"type":"protection.status","requestId":"req-wire","overall":"partially_protected","camera":"attention_required","screen":"attention_required","audio":"protected","details":[]}""";
         ProtocolParseResult parsed = ProtocolCodec.Parse(trustedWire);
         AssertTrue(parsed.IsSuccess && parsed.Message is ProtectionStatusMessage, "wire protected status parses");
         AssertEqual(ProtectionState.PartiallyProtected, ((ProtectionStatusMessage)parsed.Message!).Overall, "wire aggregate preserved");
@@ -519,35 +536,35 @@ internal static class Program
         }
 
         const string arbitraryMessage =
-            """{"schemaVersion":1,"type":"protocol.error","requestId":"req-1","code":"invalid_json","message":"<script>alert(1)</script>"}""";
+            """{"schemaVersion":2,"type":"protocol.error","requestId":"req-1","code":"invalid_json","message":"<script>alert(1)</script>"}""";
         AssertEqual(
             ProtocolErrorCode.InvalidSchema,
             ProtocolCodec.Parse(arbitraryMessage).Error!.Code,
             "non-catalog error message rejected");
 
         const string missingRequestId =
-            """{"schemaVersion":1,"type":"protocol.error","code":"invalid_json","message":"Message is not valid JSON."}""";
+            """{"schemaVersion":2,"type":"protocol.error","code":"invalid_json","message":"Message is not valid JSON."}""";
         AssertEqual(
             ProtocolErrorCode.InvalidSchema,
             ProtocolCodec.Parse(missingRequestId).Error!.Code,
             "missing error requestId rejected");
 
         const string numericRequestId =
-            """{"schemaVersion":1,"type":"protocol.error","requestId":123,"code":"invalid_json","message":"Message is not valid JSON."}""";
+            """{"schemaVersion":2,"type":"protocol.error","requestId":123,"code":"invalid_json","message":"Message is not valid JSON."}""";
         AssertEqual(
             ProtocolErrorCode.InvalidRequestId,
             ProtocolCodec.Parse(numericRequestId).Error!.Code,
             "numeric error requestId rejected");
 
         const string unknownCode =
-            """{"schemaVersion":1,"type":"protocol.error","requestId":"req-1","code":"executed","message":"Message is not valid JSON."}""";
+            """{"schemaVersion":2,"type":"protocol.error","requestId":"req-1","code":"executed","message":"Message is not valid JSON."}""";
         AssertEqual(
             ProtocolErrorCode.InvalidSchema,
             ProtocolCodec.Parse(unknownCode).Error!.Code,
             "unknown error code rejected");
 
         const string invalidFieldWithCorrelationId =
-            """{"schemaVersion":1,"type":"protocol.error","requestId":"req-9","code":"invalid_json","message":"Message is not valid JSON.","extra":true}""";
+            """{"schemaVersion":2,"type":"protocol.error","requestId":"req-9","code":"invalid_json","message":"Message is not valid JSON.","extra":true}""";
         ProtocolParseResult invalidFieldResult = ProtocolCodec.Parse(invalidFieldWithCorrelationId);
         AssertEqual(ProtocolErrorCode.InvalidSchema, invalidFieldResult.Error!.Code, "error field invalid");
         AssertEqual("req-9", invalidFieldResult.Error.RequestId, "valid request ID retained on error field failure");
@@ -558,9 +575,9 @@ internal static class Program
         // Half of a surrogate pair is allowed by the JSON grammar but is no text.
         foreach (string json in new[]
         {
-            """{"schemaVersion":1,"type":"\ud800","requestId":"r1"}""",
-            """{"schemaVersion":1,"type":"protection.query","requestId":"\ud800"}""",
-            """{"schemaVersion":1,"type":"protection.query","requestId":"r1","\ud800":1}""",
+            """{"schemaVersion":2,"type":"\ud800","requestId":"r1"}""",
+            """{"schemaVersion":2,"type":"protection.query","requestId":"\ud800"}""",
+            """{"schemaVersion":2,"type":"protection.query","requestId":"r1","\ud800":1}""",
         })
         {
             AssertEqual(ProtocolErrorCode.InvalidJson, ProtocolCodec.Parse(json).Error?.Code, json);
@@ -569,7 +586,7 @@ internal static class Program
 
     private static void Ipc_InvalidJsonRejected()
     {
-        foreach (string payload in new[] { "{", "{\"schemaVersion\":1,}", "/* comment */ {}", "", "null", "[]" })
+        foreach (string payload in new[] { "{", "{\"schemaVersion\":2,}", "/* comment */ {}", "", "null", "[]" })
         {
             ProtocolParseResult result = ProtocolCodec.Parse(payload);
             AssertTrue(!result.IsSuccess && result.Error is not null, $"rejected JSON: {payload}");
@@ -581,7 +598,7 @@ internal static class Program
             "malformed JSON code");
         AssertEqual(
             ProtocolErrorCode.InvalidJson,
-            ProtocolCodec.Parse("{\"schemaVersion\":1,}").Error!.Code,
+            ProtocolCodec.Parse("{\"schemaVersion\":2,}").Error!.Code,
             "trailing comma code");
         AssertEqual(
             ProtocolErrorCode.InvalidJson,
@@ -596,7 +613,7 @@ internal static class Program
     private static void Ipc_StrictTextAndDepthValidation()
     {
         const string loneSurrogate =
-            "{\"schemaVersion\":1,\"type\":\"protocol.error\",\"requestId\":null,\"code\":\"invalid_json\",\"message\":\"\uD800\"}";
+            "{\"schemaVersion\":2,\"type\":\"protocol.error\",\"requestId\":null,\"code\":\"invalid_json\",\"message\":\"\uD800\"}";
         AssertEqual(
             ProtocolErrorCode.InvalidJson,
             ProtocolCodec.Parse(loneSurrogate).Error!.Code,
@@ -618,7 +635,7 @@ internal static class Program
     private static void Ipc_UnknownMessageTypeRejected()
     {
         const string json =
-            """{"schemaVersion":1,"type":"execute_shell","requestId":"req-1"}""";
+            """{"schemaVersion":2,"type":"execute_shell","requestId":"req-1"}""";
         ProtocolParseResult result = ProtocolCodec.Parse(json);
         AssertTrue(!result.IsSuccess && result.Error is not null, "unknown type rejected");
         AssertEqual(ProtocolErrorCode.UnknownMessageType, result.Error!.Code, "unknown type code");
@@ -628,7 +645,7 @@ internal static class Program
     private static void Ipc_ProtocolVersionMismatchRejected()
     {
         const string json =
-            """{"schemaVersion":2,"type":"protection.set","requestId":"req-1","target":"obs_profile","audioProtection":true,"videoProtection":false,"source":"user_action"}""";
+            """{"schemaVersion":1,"type":"protection.set","requestId":"req-1","target":"obs_profile","cameraProtection":false,"screenProtection":false,"audioProtection":true,"source":"user_action"}""";
         ProtocolParseResult result = ProtocolCodec.Parse(json);
         AssertTrue(!result.IsSuccess && result.Error is not null, "version mismatch rejected");
         AssertEqual(ProtocolErrorCode.UnsupportedProtocolVersion, result.Error!.Code, "version mismatch code");
@@ -684,75 +701,75 @@ internal static class Program
         AssertTrue(!ProtocolValidation.IsValidRequestId(new string('a', 65)), "oversized request ID invalid");
 
         const string missing =
-            """{"schemaVersion":1,"type":"protection.set","target":"obs_profile","audioProtection":true,"videoProtection":false,"source":"user_action"}""";
+            """{"schemaVersion":2,"type":"protection.set","target":"obs_profile","cameraProtection":false,"screenProtection":false,"audioProtection":true,"source":"user_action"}""";
         AssertEqual(ProtocolErrorCode.InvalidRequestId, ProtocolCodec.Parse(missing).Error!.Code, "missing request ID");
 
         foreach (string requestId in new[] { "\"\"", "\"bad id\"", "\"bad:id\"", "123", "null", $"\"{new string('a', 65)}\"" })
         {
             string json =
-                $$"""{"schemaVersion":1,"type":"protection.set","requestId":{{requestId}},"target":"obs_profile","audioProtection":true,"videoProtection":false,"source":"user_action"}""";
+                $$"""{"schemaVersion":2,"type":"protection.set","requestId":{{requestId}},"target":"obs_profile","cameraProtection":false,"screenProtection":false,"audioProtection":true,"source":"user_action"}""";
             ProtocolParseResult result = ProtocolCodec.Parse(json);
             AssertEqual(ProtocolErrorCode.InvalidRequestId, result.Error!.Code, $"invalid request ID: {requestId}");
         }
 
         const string valid =
-            """{"schemaVersion":1,"type":"protection.set","requestId":"Req_123-abc","target":"obs_profile","audioProtection":true,"videoProtection":false,"source":"user_action"}""";
+            """{"schemaVersion":2,"type":"protection.set","requestId":"Req_123-abc","target":"obs_profile","cameraProtection":false,"screenProtection":false,"audioProtection":true,"source":"user_action"}""";
         AssertTrue(ProtocolCodec.Parse(valid).IsSuccess, "valid request ID accepted");
     }
 
     private static void Ipc_RejectsUnknownAndForbiddenFields()
     {
         const string unknownField =
-            """{"schemaVersion":1,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none","extra":true}""";
+            """{"schemaVersion":2,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none","extra":true}""";
         AssertEqual(
             ProtocolErrorCode.InvalidSchema,
             ProtocolCodec.Parse(unknownField).Error!.Code,
             "unknown field rejected");
 
         const string forbiddenField =
-            """{"schemaVersion":1,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none","audioData":"AAAA"}""";
+            """{"schemaVersion":2,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none","audioData":"AAAA"}""";
         AssertEqual(
             ProtocolErrorCode.ForbiddenContent,
             ProtocolCodec.Parse(forbiddenField).Error!.Code,
             "raw media field rejected");
 
         const string forbiddenNested =
-            """{"schemaVersion":1,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false,"rawAudio":"AAAA"},"confidence":"none"}""";
+            """{"schemaVersion":2,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false,"rawAudio":"AAAA"},"confidence":"none"}""";
         AssertEqual(
             ProtocolErrorCode.ForbiddenContent,
             ProtocolCodec.Parse(forbiddenNested).Error!.Code,
             "nested raw media field rejected");
 
         const string duplicateField =
-            """{"schemaVersion":1,"schemaVersion":1,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none"}""";
+            """{"schemaVersion":2,"schemaVersion":2,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none"}""";
         AssertEqual(
             ProtocolErrorCode.InvalidSchema,
             ProtocolCodec.Parse(duplicateField).Error!.Code,
             "duplicate field rejected");
 
         const string duplicateRequestId =
-            """{"schemaVersion":1,"type":"sensitive_context.detected","requestId":"req-1","requestId":"req-2","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none"}""";
+            """{"schemaVersion":2,"type":"sensitive_context.detected","requestId":"req-1","requestId":"req-2","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none"}""";
         AssertEqual(
             ProtocolErrorCode.InvalidSchema,
             ProtocolCodec.Parse(duplicateRequestId).Error!.Code,
             "duplicate requestId rejected");
 
         const string duplicateNested =
-            """{"schemaVersion":1,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"urlKeywordMatched":true,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none"}""";
+            """{"schemaVersion":2,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"urlKeywordMatched":true,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none"}""";
         AssertEqual(
             ProtocolErrorCode.InvalidSchema,
             ProtocolCodec.Parse(duplicateNested).Error!.Code,
             "duplicate nested field rejected");
 
         const string forbiddenCaseInsensitive =
-            """{"schemaVersion":1,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none","AudioData":"AAAA"}""";
+            """{"schemaVersion":2,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none","AudioData":"AAAA"}""";
         AssertEqual(
             ProtocolErrorCode.ForbiddenContent,
             ProtocolCodec.Parse(forbiddenCaseInsensitive).Error!.Code,
             "forbidden field name is case-insensitive");
 
         const string passwordField =
-            """{"schemaVersion":1,"type":"protection.set","requestId":"req-1","target":"obs_profile","audioProtection":true,"videoProtection":false,"source":"user_action","PASSWORD":"secret"}""";
+            """{"schemaVersion":2,"type":"protection.set","requestId":"req-1","target":"obs_profile","cameraProtection":false,"screenProtection":false,"audioProtection":true,"source":"user_action","PASSWORD":"secret"}""";
         AssertEqual(
             ProtocolErrorCode.ForbiddenContent,
             ProtocolCodec.Parse(passwordField).Error!.Code,
@@ -762,55 +779,55 @@ internal static class Program
     private static void Ipc_RejectsInvalidPayloads()
     {
         AssertError(
-            """{"schemaVersion":1,"type":"protection.query","requestId":"req-1","target":"obs_profile"}""",
+            """{"schemaVersion":2,"type":"protection.query","requestId":"req-1","target":"obs_profile"}""",
             ProtocolErrorCode.InvalidSchema,
             "query with a payload");
         AssertError(
-            """{"schemaVersion":1,"type":"protection.query"}""",
+            """{"schemaVersion":2,"type":"protection.query"}""",
             ProtocolErrorCode.InvalidRequestId,
             "query without a request ID");
         AssertError(
-            """{"schemaVersion":1,"type":"protection.set","requestId":"req-1","target":"obs_profile","audioProtection":"true","videoProtection":false,"source":"user_action"}""",
+            """{"schemaVersion":2,"type":"protection.set","requestId":"req-1","target":"obs_profile","cameraProtection":false,"screenProtection":false,"audioProtection":"true","source":"user_action"}""",
             ProtocolErrorCode.InvalidSchema,
             "string boolean");
         AssertError(
-            """{"schemaVersion":1,"type":"protection.set","requestId":"req-1","target":"../evil","audioProtection":true,"videoProtection":false,"source":"user_action"}""",
+            """{"schemaVersion":2,"type":"protection.set","requestId":"req-1","target":"../evil","cameraProtection":false,"screenProtection":false,"audioProtection":true,"source":"user_action"}""",
             ProtocolErrorCode.InvalidSchema,
             "invalid target identifier");
         AssertError(
-            """{"schemaVersion":1,"type":"protection.set","requestId":"req-1","target":"obs_profile","audioProtection":true,"videoProtection":false,"source":"shell"}""",
+            """{"schemaVersion":2,"type":"protection.set","requestId":"req-1","target":"obs_profile","cameraProtection":false,"screenProtection":false,"audioProtection":true,"source":"shell"}""",
             ProtocolErrorCode.InvalidSchema,
             "invalid source enum");
         AssertError(
-            """{"schemaVersion":1,"type":"protection.status","requestId":"req-1","overall":"protected","audio":"protected","video":"unknown","details":[]}""",
+            """{"schemaVersion":2,"type":"protection.status","requestId":"req-1","overall":"protected","camera":"unknown","screen":"unknown","audio":"protected","details":[]}""",
             ProtocolErrorCode.InvalidSchema,
             "inconsistent overall status");
         AssertError(
-            """{"schemaVersion":1,"type":"protection.status","requestId":"req-1","overall":"unknown","audio":"safe","video":"unknown","details":[]}""",
+            """{"schemaVersion":2,"type":"protection.status","requestId":"req-1","overall":"unknown","camera":"unknown","screen":"unknown","audio":"safe","details":[]}""",
             ProtocolErrorCode.InvalidSchema,
             "invalid state enum");
         AssertError(
-            """{"schemaVersion":1,"type":"protection.status","requestId":"req-1","overall":"unknown","audio":"unknown","video":"unknown","details":"none"}""",
+            """{"schemaVersion":2,"type":"protection.status","requestId":"req-1","overall":"unknown","camera":"unknown","screen":"unknown","audio":"unknown","details":"none"}""",
             ProtocolErrorCode.InvalidSchema,
             "invalid details type");
         AssertError(
-            """{"schemaVersion":1,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"passwordInputPresent":true,"authFormHintPresent":false},"confidence":"high"}""",
+            """{"schemaVersion":2,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"passwordInputPresent":true,"authFormHintPresent":false},"confidence":"high"}""",
             ProtocolErrorCode.InvalidSchema,
             "confidence inconsistent with signals");
         AssertError(
-            """{"schemaVersion":1,"type":"sensitive_context.detected","requestId":"req-1","origin":"https://example.test/path","signals":{"urlKeywordMatched":true,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"low"}""",
+            """{"schemaVersion":2,"type":"sensitive_context.detected","requestId":"req-1","origin":"https://example.test/path","signals":{"urlKeywordMatched":true,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"low"}""",
             ProtocolErrorCode.InvalidSchema,
             "origin with path");
         AssertError(
-            """{"schemaVersion":1,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"passwordInputPresent":false},"confidence":"none"}""",
+            """{"schemaVersion":2,"type":"sensitive_context.detected","requestId":"req-1","signals":{"urlKeywordMatched":false,"passwordInputPresent":false},"confidence":"none"}""",
             ProtocolErrorCode.InvalidSchema,
             "missing nested field");
         AssertError(
-            """{"schemaVersion":1,"type":"protocol.error","requestId":"bad id","code":"invalid_json","message":"Message is not valid JSON."}""",
+            """{"schemaVersion":2,"type":"protocol.error","requestId":"bad id","code":"invalid_json","message":"Message is not valid JSON."}""",
             ProtocolErrorCode.InvalidRequestId,
             "invalid error request ID");
         AssertError(
-            """{"schemaVersion":1,"type":"protocol.status","requestId":"req-1","overall":"unknown","audio":"unknown","video":"unknown","details":[]}""",
+            """{"schemaVersion":2,"type":"protocol.status","requestId":"req-1","overall":"unknown","camera":"unknown","screen":"unknown","audio":"unknown","details":[]}""",
             ProtocolErrorCode.UnknownMessageType,
             "unsupported summary type");
     }
@@ -823,6 +840,7 @@ internal static class Program
         ProtectionStatus unknownStatus = ProtectionStatus.Create(
             ProtectionObservation.Unconfirmed(ProtectionState.Unknown),
             ProtectionObservation.Unconfirmed(ProtectionState.Unknown),
+            ProtectionObservation.Unconfirmed(ProtectionState.Unknown),
             maxDetails);
         ProtectionStatusMessage message = ProtectionStatusMessage.Create("req-details", unknownStatus);
         ProtocolParseResult parsed = ProtocolCodec.Parse(ProtocolCodec.Serialize(message));
@@ -832,23 +850,24 @@ internal static class Program
         ProtectionStatus emptyStatus = ProtectionStatus.Create(
             ProtectionObservation.Unconfirmed(ProtectionState.Unknown),
             ProtectionObservation.Unconfirmed(ProtectionState.Unknown),
+            ProtectionObservation.Unconfirmed(ProtectionState.Unknown),
             Array.Empty<string>());
         ProtectionStatusMessage empty = ProtectionStatusMessage.Create("req-empty", emptyStatus);
         AssertTrue(ProtocolCodec.Parse(ProtocolCodec.Serialize(empty)).IsSuccess, "empty details accepted");
 
         string tooMany = string.Join(",", Enumerable.Range(0, 33).Select(index => $"\"detail_{index}\""));
         AssertError(
-            $$"""{"schemaVersion":1,"type":"protection.status","requestId":"req-1","overall":"unknown","audio":"unknown","video":"unknown","details":[{{tooMany}}]}""",
+            $$"""{"schemaVersion":2,"type":"protection.status","requestId":"req-1","overall":"unknown","camera":"unknown","screen":"unknown","audio":"unknown","details":[{{tooMany}}]}""",
             ProtocolErrorCode.InvalidSchema,
             "33 details rejected");
 
         AssertError(
-            """{"schemaVersion":1,"type":"protection.status","requestId":"req-1","overall":"unknown","audio":"unknown","video":"unknown","details":["bad detail"]}""",
+            """{"schemaVersion":2,"type":"protection.status","requestId":"req-1","overall":"unknown","camera":"unknown","screen":"unknown","audio":"unknown","details":["bad detail"]}""",
             ProtocolErrorCode.InvalidSchema,
             "invalid detail code rejected");
 
         AssertError(
-            """{"schemaVersion":1,"type":"protection.status","requestId":"req-1","overall":"unknown","audio":"unknown","video":"unknown","details":[1]}""",
+            """{"schemaVersion":2,"type":"protection.status","requestId":"req-1","overall":"unknown","camera":"unknown","screen":"unknown","audio":"unknown","details":[1]}""",
             ProtocolErrorCode.InvalidSchema,
             "non-string detail rejected");
     }

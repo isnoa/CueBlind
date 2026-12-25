@@ -13,7 +13,8 @@ internal static class Program
     private static readonly TimeSpan Normal = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan Short = TimeSpan.FromMilliseconds(300);
 
-    private static async Task<int> Main()
+    /// <param name="args">Optionally the part to run, for example "2/4", so that parts can run at the same time.</param>
+    private static async Task<int> Main(string[] args)
     {
         (string Name, Func<Task> Run)[] tests =
         [
@@ -41,8 +42,14 @@ internal static class Program
             .. ControlTests.GetTests(),
             .. ResidentTests.GetTests(),
             .. UpdateTests.GetTests(),
+            .. SplitTests.GetTests(),
             .. FormerNameTests.GetTests(),
         ];
+
+        if (args is [var part] && part.Split('/') is [var number, var count])
+        {
+            tests = [.. tests.Where((_, index) => index % int.Parse(count) == int.Parse(number) - 1)];
+        }
 
         int failed = 0;
         foreach (var (name, run) in tests)

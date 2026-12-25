@@ -36,12 +36,12 @@ public sealed class ProtectionStatusMonitorHostedService : BackgroundService
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Each channel has its own loop so that a slow provider never delays the other channel.
-        return Task.WhenAll(
-            MonitorPeriodicallyAsync(MediaChannel.Audio, stoppingToken),
-            MonitorPeriodicallyAsync(MediaChannel.Video, stoppingToken),
-            MonitorRequestsAsync(MediaChannel.Audio, stoppingToken),
-            MonitorRequestsAsync(MediaChannel.Video, stoppingToken));
+        // Each channel has its own loop so that a slow provider never delays the other channels.
+        return Task.WhenAll(Enum.GetValues<MediaChannel>().SelectMany(channel => new[]
+        {
+            MonitorPeriodicallyAsync(channel, stoppingToken),
+            MonitorRequestsAsync(channel, stoppingToken),
+        }));
     }
 
     private async Task MonitorPeriodicallyAsync(MediaChannel channel, CancellationToken stoppingToken)

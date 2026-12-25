@@ -29,7 +29,7 @@ public sealed class ProtectionControl : IDisposable
     // next step of a login before it reports a page as left.
     private static readonly TimeSpan DefaultReleaseDelay = TimeSpan.FromMilliseconds(300);
 
-    // How often the extension repeats the report of an open page (REPEAT_REPORT_MS in background.js).
+    // How often the extension repeats the report of an open page (REPEAT_REPORT_MS in service-worker.js).
     private static readonly TimeSpan DefaultRepeatInterval = TimeSpan.FromSeconds(5);
 
     // After this many missing reports the page is gone: Chrome was ended without a chance to report it.
@@ -55,11 +55,8 @@ public sealed class ProtectionControl : IDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     // One change of a channel at a time, so that the last choice is also what OBS does in the end.
-    private readonly Dictionary<MediaChannel, SemaphoreSlim> _changes = new()
-    {
-        [MediaChannel.Audio] = new SemaphoreSlim(1, 1),
-        [MediaChannel.Video] = new SemaphoreSlim(1, 1),
-    };
+    private readonly Dictionary<MediaChannel, SemaphoreSlim> _changes =
+        Enum.GetValues<MediaChannel>().ToDictionary(channel => channel, _ => new SemaphoreSlim(1, 1));
 
     private readonly object _sync = new();
     private readonly HashSet<MediaChannel> _automatic;
@@ -117,7 +114,8 @@ public sealed class ProtectionControl : IDisposable
     /// What <see cref="ToggleAsync"/> does next. A lost or unavailable protection is turned on again instead of off.
     /// </summary>
     public bool TogglesOn => !_policy.Policy.Allowlist.Targets.All(target => IsEnabled(target.Channel)
-        && GetState(target.Channel) is not (ProtectionState.AttentionRequired or ProtectionState.Unavailable));
+        && (GetState(target.Channel) is not (ProtectionState.AttentionRequired or ProtectionState.Unavailable)
+            || IsAsChosen(target.Channel)));
 
     /// <summary>Whether <see cref="TurnOffAsync"/> has something to turn off, even when part of it was lost.</summary>
     public bool IsAnyEnabled => _policy.Policy.Allowlist.Targets.Any(target => IsEnabled(target.Channel));
@@ -131,9 +129,7 @@ public sealed class ProtectionControl : IDisposable
         {
             lock (_sync)
             {
-                return !_policy.Policy.AudioProtectionEnabled
-                    && !_policy.Policy.VideoProtectionEnabled
-                    && _pages.Count == 0;
+                return !_policy.Policy.IsAnyEnabled && _pages.Count == 0;
             }
         }
     }
@@ -253,7 +249,7 @@ public sealed class ProtectionControl : IDisposable
             }
         }
 
-        if (_preferences.Current is { AutoProtectVideo: false, AutoProtectAudio: false })
+        if (!_preferences.Current.AutoProtectsAny)
         {
             // Once for each visit, and only while OBS is connected and shows or sends something.
             if (isNewVisit
@@ -286,14 +282,11 @@ public sealed class ProtectionControl : IDisposable
 
                 foreach (ProtectionTarget target in _policy.Policy.Allowlist.Targets)
                 {
-                    bool wanted = target.Channel == MediaChannel.Audio
-                        ? preferences.AutoProtectAudio
-                        : preferences.AutoProtectVideo;
                     bool isEnabled = IsEnabled(target.Channel);
                     ProtectionState state = GetState(target.Channel);
-                    if (!wanted
+                    if (!preferences.AutoProtects(target.Channel)
                         || _chosenByUser.Contains(target.Channel)
-                        || (isEnabled && state == ProtectionState.Protected)
+                        || (isEnabled && IsAsChosen(target.Channel))
                         // Confirmed before on this page: the user changed it in OBS since then.
                         || (isEnabled && !isNewVisit && !_unconfirmed.Contains(target.Channel))
                         // Nothing to protect yet. The next report tries again.
@@ -335,11 +328,11 @@ public sealed class ProtectionControl : IDisposable
             .ConfigureAwait(false);
         lock (_sync)
         {
-            _unconfirmed.RemoveWhere(channel => GetState(channel) == ProtectionState.Protected);
+            _unconfirmed.RemoveWhere(IsAsChosen);
         }
 
         // A failure is shown once for each visit, not again with every report.
-        bool isProtected = channels.All(channel => GetState(channel) == ProtectionState.Protected);
+        bool isProtected = channels.All(IsAsChosen);
         if (isProtected || !_failureShown)
         {
             _failureShown = !isProtected;
@@ -583,24 +576,17 @@ public sealed class ProtectionControl : IDisposable
         return status;
     }
 
-    private bool IsEnabled(MediaChannel channel)
-    {
-        return channel == MediaChannel.Audio
-            ? _policy.Policy.AudioProtectionEnabled
-            : _policy.Policy.VideoProtectionEnabled;
-    }
+    private bool IsEnabled(MediaChannel channel) => _policy.Policy.IsEnabled(channel);
 
-    private ProtectionState GetState(MediaChannel channel)
-    {
-        return channel == MediaChannel.Audio ? _policy.Status.Audio.State : _policy.Status.Video.State;
-    }
+    private ProtectionState GetState(MediaChannel channel) => _policy.Status[channel].State;
+
+    /// <summary>Protected, or nothing to protect but what the user excluded. Trying again would change nothing.</summary>
+    private bool IsAsChosen(MediaChannel channel) =>
+        GetState(channel) == ProtectionState.Protected || ObsDetailCodes.IsLeftOut(_policy.Status, channel);
 
     internal static ProtectionStatus CreateUnavailableStatus(string detail)
     {
-        return ProtectionStatus.Create(
-            ProtectionObservation.Unconfirmed(ProtectionState.Unavailable),
-            ProtectionObservation.Unconfirmed(ProtectionState.Unavailable),
-            [detail]);
+        return ProtectionStatus.CreateUnconfirmed(ProtectionState.Unavailable, detail);
     }
 
     /// <param name="Report">Number of the last report.</param>

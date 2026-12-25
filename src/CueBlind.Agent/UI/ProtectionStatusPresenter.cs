@@ -12,6 +12,9 @@ public sealed record ChannelStatus(string Name, string State, string? Note, Over
 
 public static class ProtectionStatusPresenter
 {
+    // Protection is on, but the user excluded everything it could keep back.
+    private const string LeftOutState = "막지 않음";
+
     public static string DescribeState(ProtectionState state)
     {
         return state switch
@@ -31,15 +34,14 @@ public static class ProtectionStatusPresenter
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentNullException.ThrowIfNull(status);
         ProtectionState state = GetState(status, channel);
-        bool enabled = channel == MediaChannel.Audio ? policy.AudioProtectionEnabled : policy.VideoProtectionEnabled;
-        if (state != ProtectionState.AttentionRequired || (enabled && !IsTurnedOff(status, channel)))
+        if (state != ProtectionState.AttentionRequired || (policy.IsEnabled(channel) && !IsTurnedOff(status, channel)))
         {
             return DescribeChannel(state, status.Details, channel);
         }
 
-        // Only what the user has to do; that cameras and microphones are live is what "off" means.
+        // Only what the user has to do; that cameras, screens and microphones are live is what "off" means.
         string? note = status.Details
-            .Where(detail => GetObsDetailChannel(detail) == channel
+            .Where(detail => ObsDetailCodes.Split(detail).Channel == channel
                 && !ObsDetailCodes.IsNormalWhileOff(detail))
             .Select(DescribeObsDetail)
             .FirstOrDefault(text => text is not null);
@@ -53,19 +55,13 @@ public static class ProtectionStatusPresenter
     {
         ArgumentNullException.ThrowIfNull(details);
 
-        string expectedDetail = channel == MediaChannel.Audio
-            ? UnavailableProtectionStatusProvider.AudioNotConfiguredDetail
-            : UnavailableProtectionStatusProvider.VideoNotConfiguredDetail;
-
         if (state == ProtectionState.Unavailable
-            && details.Contains(expectedDetail, StringComparer.Ordinal))
+            && details.Contains(ProtectionProviderDetailCodes.NotConfigured(channel), StringComparer.Ordinal))
         {
             return new ChannelStatus(
                 GetName(channel),
                 "비활성",
-                channel == MediaChannel.Audio
-                    ? "'OBS 설정'에서 오디오 보호를 켜고 저장하면 쓸 수 있습니다."
-                    : "'OBS 설정'에서 보호 방식을 고르고 저장하면 쓸 수 있습니다.",
+                $"'OBS 설정'에서 {GetName(channel)} 보호를 켜고 저장하면 쓸 수 있습니다.",
                 OverlayTone.Neutral);
         }
 
@@ -74,18 +70,24 @@ public static class ProtectionStatusPresenter
             return new ChannelStatus(GetName(channel), "꺼짐", null, OverlayTone.Neutral);
         }
 
-        // Details of both channels arrive in one list. Prefer the one that belongs to this channel; a
+        string leftOut = ObsDetailCodes.For(channel, ObsDetailCodes.SourcesNotBlocked);
+        if (state == ProtectionState.AttentionRequired && details.Contains(leftOut, StringComparer.Ordinal))
+        {
+            return new ChannelStatus(GetName(channel), LeftOutState, DescribeObsDetail(leftOut), OverlayTone.Neutral);
+        }
+
+        // Details of all channels arrive in one list. Prefer the one that belongs to this channel; a
         // connection problem names no channel, but can never explain a protected one.
         string? note = details
-            .Where(detail => GetObsDetailChannel(detail) == channel)
+            .Where(detail => ObsDetailCodes.Split(detail).Channel == channel)
             .Concat(details.Where(detail =>
-                state != ProtectionState.Protected && GetObsDetailChannel(detail) is null))
+                state != ProtectionState.Protected && ObsDetailCodes.Split(detail).Channel is null))
             .Select(DescribeObsDetail)
             .FirstOrDefault(text => text is not null);
         return new ChannelStatus(GetName(channel), DescribeState(state), note, GetTone(state));
     }
 
-    /// <summary>The first thing the window says about both channels.</summary>
+    /// <summary>The first thing the window says about all channels.</summary>
     public static ChannelStatus DescribeOverall(ProtectionPolicy policy, ProtectionStatus status, Hotkey? hotkey)
     {
         ArgumentNullException.ThrowIfNull(policy);
@@ -119,22 +121,20 @@ public static class ProtectionStatusPresenter
     private static bool IsTurnedOff(ProtectionState state, IReadOnlyList<string> details, MediaChannel channel)
     {
         return state == ProtectionState.AttentionRequired
-            && details.Contains(
-                channel == MediaChannel.Audio
-                    ? ProtectionProviderDetailCodes.AudioDisabledByUser
-                    : ProtectionProviderDetailCodes.VideoDisabledByUser,
-                StringComparer.Ordinal);
+            && details.Contains(ProtectionProviderDetailCodes.DisabledByUser(channel), StringComparer.Ordinal);
     }
 
-    private static string GetName(MediaChannel channel) => channel == MediaChannel.Audio ? "오디오" : "영상";
+    public static string GetName(MediaChannel channel) => channel switch
+    {
+        MediaChannel.Camera => "카메라",
+        MediaChannel.Screen => "화면",
+        _ => "오디오",
+    };
 
     private static OverlayTone GetTone(ProtectionState state) =>
         state == ProtectionState.Protected ? OverlayTone.Protected : OverlayTone.Warning;
 
-    private static ProtectionState GetState(ProtectionStatus status, MediaChannel channel)
-    {
-        return channel == MediaChannel.Audio ? status.Audio.State : status.Video.State;
-    }
+    private static ProtectionState GetState(ProtectionStatus status, MediaChannel channel) => status[channel].State;
 
     /// <summary>The status shown on the screen: one line for each channel that was changed.</summary>
     /// <param name="hotkey">The shortcut that the user can press after a reminder, if there is one.</param>
@@ -160,7 +160,7 @@ public static class ProtectionStatusPresenter
             return [new StatusLine(null, "먼저 CueBlind 창의 'OBS 설정'을 저장해 주세요.", OverlayTone.Warning)];
         }
 
-        return [.. notice.Channels.OrderDescending().Select(channel =>
+        return [.. notice.Channels.Order().Select(channel =>
         {
             string name = GetName(channel);
             if (notice.Status is null)
@@ -171,6 +171,11 @@ public static class ProtectionStatusPresenter
             if (IsTurnedOff(notice.Status, channel))
             {
                 return new StatusLine(name, "꺼짐", OverlayTone.Neutral);
+            }
+
+            if (ObsDetailCodes.IsLeftOut(notice.Status, channel))
+            {
+                return new StatusLine(name, LeftOutState, OverlayTone.Neutral);
             }
 
             ProtectionState state = GetState(notice.Status, channel);
@@ -186,7 +191,7 @@ public static class ProtectionStatusPresenter
     {
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentNullException.ThrowIfNull(status);
-        MediaChannel[] channels = [.. policy.Allowlist.Targets.Select(target => target.Channel).Distinct().OrderDescending()];
+        MediaChannel[] channels = [.. policy.Allowlist.Targets.Select(target => target.Channel).Distinct().Order()];
         if (channels.Length == 0)
         {
             return "CueBlind: OBS 설정이 필요합니다.";
@@ -196,54 +201,35 @@ public static class ProtectionStatusPresenter
             .Select(channel =>
             {
                 ProtectionState state = GetState(status, channel);
-                bool enabled = channel == MediaChannel.Audio
-                    ? policy.AudioProtectionEnabled
-                    : policy.VideoProtectionEnabled;
-                string name = GetName(channel);
-                return $"{name}: {(enabled || state == ProtectionState.Protected ? DescribeState(state) : "꺼짐")}";
+                string text = !policy.IsEnabled(channel) && state != ProtectionState.Protected
+                    ? "꺼짐"
+                    : ObsDetailCodes.IsLeftOut(status, channel) ? LeftOutState : DescribeState(state);
+                return $"{GetName(channel)}: {text}";
             })
             .Prepend("CueBlind"));
     }
 
-    /// <summary>The channel an OBS detail belongs to, or null when it can come from both.</summary>
-    private static MediaChannel? GetObsDetailChannel(string detail)
-    {
-        return detail switch
-        {
-            ObsDetailCodes.MicrophonesMuted
-                or ObsDetailCodes.MicrophoneLive
-                or ObsDetailCodes.MicrophoneNotFound
-                or ObsDetailCodes.MicrophonesExcluded
-                or ObsDetailCodes.MicrophonesLeftMuted => MediaChannel.Audio,
-            ObsDetailCodes.ProgramSceneVerified
-                or ObsDetailCodes.PrivacySceneInactive
-                or ObsDetailCodes.PrivacySceneHasCamera
-                or ObsDetailCodes.PrivacySceneUnverified
-                or ObsDetailCodes.TransitionInProgress
-                or ObsDetailCodes.TransitionOverrideUnsupported
-                or ObsDetailCodes.StudioModeUnsupported
-                or ObsDetailCodes.PreviousSceneUnknown
-                or ObsDetailCodes.SourcesHidden
-                or ObsDetailCodes.SourcesExcluded
-                or ObsDetailCodes.SourceVisible
-                or ObsDetailCodes.SourcesLeftHidden => MediaChannel.Video,
-            _ => null,
-        };
-    }
-
     public static string? DescribeObsDetail(string detail)
     {
-        return detail switch
+        (string code, MediaChannel? channel) = ObsDetailCodes.Split(detail);
+        bool isScreen = channel == MediaChannel.Screen;
+        string name = isScreen ? "화면" : "카메라";
+        string subject = isScreen ? "화면이" : "카메라가";
+        string otherApps = isScreen
+            ? "화면을 직접 공유하는 다른 앱은 보호되지 않습니다."
+            : "카메라를 직접 쓰는 다른 앱은 보호되지 않습니다.";
+        return code switch
         {
-            ObsDetailCodes.ProgramSceneVerified =>
-                "OBS 방송 화면이 보호 장면입니다. 카메라를 직접 쓰는 다른 앱은 보호되지 않습니다.",
+            ObsDetailCodes.ProgramSceneVerified => $"OBS 방송 화면이 보호 장면입니다. {otherApps}",
             ObsDetailCodes.PrivacySceneInactive => "OBS가 보호 장면이 아닙니다.",
-            ObsDetailCodes.PrivacySceneHasCamera =>
-                "보호 장면에 카메라가 있습니다. OBS에서 카메라를 빼거나 숨겨 주세요.",
+            ObsDetailCodes.PrivacySceneShared =>
+                $"{(isScreen ? "카메라" : "화면")} 보호가 켜져 있어 지금은 보호 장면입니다.",
+            ObsDetailCodes.PrivacySceneHasSource =>
+                $"보호 장면에 {subject} 나오는 소스가 있습니다. OBS에서 빼거나 숨겨 주세요.",
             ObsDetailCodes.PrivacySceneUnverified =>
-                "보호 장면에 카메라가 비칠 수 있는 소스가 있어 확인할 수 없습니다. 이미지·텍스트·색상 소스만 사용해 주세요.",
+                $"보호 장면에 {subject} 비칠 수 있는 소스가 있어 확인할 수 없습니다. 이미지·텍스트·색상 소스만 사용해 주세요.",
             ObsDetailCodes.TransitionInProgress =>
-                "장면 전환이 끝나기를 기다리고 있습니다. 그동안 카메라가 방송에 보일 수 있습니다. 끝나면 다시 확인합니다.",
+                $"장면 전환이 끝나기를 기다리고 있습니다. 그동안 {subject} 방송에 보일 수 있습니다. 끝나면 다시 확인합니다.",
             ObsDetailCodes.TransitionOverrideUnsupported =>
                 "OBS 장면의 전환 재정의를 '없음'으로 바꿔야 확인할 수 있습니다.",
             ObsDetailCodes.StudioModeUnsupported => "OBS 스튜디오 모드를 꺼야 확인할 수 있습니다.",
@@ -264,11 +250,16 @@ public static class ProtectionStatusPresenter
             ObsDetailCodes.PreviousSceneUnknown =>
                 "돌아갈 장면을 알 수 없습니다. OBS에서 직접 장면을 바꿔 주세요.",
             ObsDetailCodes.SourcesHidden =>
-                "지금 장면의 카메라와 화면 캡처를 숨겼습니다. 카메라를 직접 쓰는 다른 앱은 보호되지 않습니다.",
+                $"지금 장면에 {subject} 나오지 않습니다. {otherApps}",
             ObsDetailCodes.SourcesExcluded =>
-                "막을 소스는 방송에 나오지 않습니다. 'OBS 설정'에서 체크를 뺀 소스는 계속 보입니다.",
-            ObsDetailCodes.NoSourceSelected => "막을 캠이나 화면을 하나 이상 체크해 주세요.",
-            ObsDetailCodes.SourceVisible => "지금 OBS 장면에 카메라나 화면이 나올 수 있는 소스가 보입니다.",
+                $"막을 {name}{(isScreen ? "은" : "는")} 방송에 나오지 않습니다. 'OBS 설정'에서 체크를 뺀 소스는 계속 보입니다.",
+            ObsDetailCodes.SourcesNotBlocked =>
+                $"지금 장면의 {name}{(isScreen ? "은" : "는")} 'OBS 설정'에서 체크를 빼서 방송에 그대로 나옵니다.",
+            ObsDetailCodes.NothingVisible => $"지금 장면에 {subject} 없지만 보호가 꺼져 있습니다. 다시 켜 주세요.",
+            ObsDetailCodes.NoSourceSelected =>
+                "막을 카메라나 화면을 하나 이상 체크해 주세요. 막지 않으려면 '카메라 보호'와 '화면 보호'를 꺼 주세요.",
+            ObsDetailCodes.NothingSelected => "카메라, 화면, 오디오 중 하나는 켜 주세요.",
+            ObsDetailCodes.SourceVisible => $"지금 OBS 장면에 {subject} 나올 수 있는 소스가 보입니다.",
             ObsDetailCodes.SourcesLeftHidden =>
                 "CueBlind가 숨긴 기록이 없어 소스를 그대로 두었습니다. OBS 소스 목록에서 직접 표시해 주세요.",
             ObsDetailCodes.MicrophonesMuted =>
@@ -276,7 +267,7 @@ public static class ProtectionStatusPresenter
             ObsDetailCodes.MicrophonesExcluded =>
                 "막을 소리는 모두 음소거했습니다. 'OBS 설정'에서 체크를 뺀 소리는 계속 나갑니다.",
             ObsDetailCodes.NoMicrophoneSelected =>
-                "막을 소리를 하나 이상 체크해 주세요. 소리를 막지 않으려면 '오디오 보호 사용'을 꺼 주세요.",
+                "막을 소리를 하나 이상 체크해 주세요. 막지 않으려면 '오디오 보호'를 꺼 주세요.",
             ObsDetailCodes.ProtectionActive =>
                 "보호가 켜져 있어 저장하지 않았습니다. 지금 바꾸면 OBS를 원래대로 되돌릴 수 없으니, 보호를 끈 뒤 다시 저장해 주세요.",
             ObsDetailCodes.MicrophoneLive => "OBS에 음소거되지 않은 마이크가 있습니다.",
@@ -290,13 +281,9 @@ public static class ProtectionStatusPresenter
     public static string DescribeAutomatic(AgentPreferences preferences)
     {
         ArgumentNullException.ThrowIfNull(preferences);
-        return (preferences.AutoProtectVideo, preferences.AutoProtectAudio) switch
-        {
-            (true, true) => "영상·오디오",
-            (true, false) => "영상만",
-            (false, true) => "오디오만",
-            _ => "꺼짐",
-        };
+        return preferences.AutoProtectsAny
+            ? string.Join("·", Enum.GetValues<MediaChannel>().Where(preferences.AutoProtects).Select(GetName))
+            : "꺼짐";
     }
 
     public static string DescribeOverallNotice(ProtectionStatus status)

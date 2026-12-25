@@ -66,13 +66,13 @@ internal static class ControlTests
         AssertEqual(2, notices.Count, "progress and result");
         AssertTrue(notices[0].Status is null, "nothing is claimed before the result");
         AssertEqual(
-            "영상 보호 중 (확인됨) Protected, 오디오 보호 중 (확인됨) Protected",
+            "카메라 보호 중 (확인됨) Protected, 화면 보호 중 (확인됨) Protected, 오디오 보호 중 (확인됨) Protected",
             Describe(notices[1]),
             "result");
 
         // Partly lost: the shortcut protects again instead of turning the rest off.
         server.CurrentScene = "Camera";
-        await host.Services.GetRequiredService<ProtectionProviderCoordinator>().RefreshChannelAsync(MediaChannel.Video);
+        await host.Services.GetRequiredService<ProtectionProviderCoordinator>().RefreshPictureAsync();
         host.Policy.RefreshStatus();
         await control.ToggleAsync();
         AssertEqual(ProtectionState.Protected, host.Policy.Status.Overall, "protected again");
@@ -81,12 +81,12 @@ internal static class ControlTests
         AssertEqual("Camera", server.CurrentScene, "scene restored");
         AssertEqual(false, server.Inputs["Mic"].Muted, "microphone restored");
         AssertEqual(
-            "영상 꺼짐 Neutral, 오디오 꺼짐 Neutral",
+            "카메라 꺼짐 Neutral, 화면 꺼짐 Neutral, 오디오 꺼짐 Neutral",
             Describe(notices[^1]),
             "off");
     }
 
-    private static string Describe(ProtectionNotice notice) => string.Join(
+    internal static string Describe(ProtectionNotice notice) => string.Join(
         ", ",
         ProtectionStatusPresenter.DescribeNotice(notice).Select(line => $"{line.Name} {line.Text} {line.Tone}"));
 
@@ -101,7 +101,7 @@ internal static class ControlTests
             using ProtectionControl control = Create(host, new AgentPreferences { AutoProtectAudio = false });
 
             await control.HandleDetectionAsync(Page(sensitive: true));
-            AssertEqual(ProtectionState.Protected, host.Policy.Status.Video.State, $"{method}: protected");
+            AssertEqual(ProtectionState.Protected, host.Policy.Status.PictureState(), $"{method}: protected");
             AssertEqual(false, server.Inputs["Mic"].Muted, "audio was not allowed");
             bool switches = method == ObsVideoMethod.SwitchScene;
             AssertEqual(switches ? "Privacy" : "Camera", server.CurrentScene, $"{method}: scene");
@@ -111,11 +111,11 @@ internal static class ControlTests
             await control.HandleDetectionAsync(Page(sensitive: false));
             await control.HandleDetectionAsync(Page(sensitive: true));
             await Task.Delay(ReleaseDelay * 2);
-            AssertEqual(ProtectionState.Protected, host.Policy.Status.Video.State, $"{method}: kept between steps");
+            AssertEqual(ProtectionState.Protected, host.Policy.Status.PictureState(), $"{method}: kept between steps");
 
             await control.HandleDetectionAsync(Page(sensitive: false));
-            AssertEqual(ProtectionState.Protected, host.Policy.Status.Video.State, $"{method}: not released at once");
-            await WaitAsync(() => !host.Policy.Policy.VideoProtectionEnabled && server.CurrentScene == "Camera"
+            AssertEqual(ProtectionState.Protected, host.Policy.Status.PictureState(), $"{method}: not released at once");
+            await WaitAsync(() => !host.Policy.Policy.IsPictureEnabled() && server.CurrentScene == "Camera"
                 && server.SceneItems["Camera"][0].IsEnabled, $"{method}: released");
         }
     }
@@ -125,7 +125,7 @@ internal static class ControlTests
         await using var server = new MockObsServer();
         await using var host = await ObsSetupTests.HostFixture.StartAsync();
         await host.Setup.SaveAsync(server.Port, MockObsServer.Password, "Privacy", muteMicrophones: true);
-        using (ProtectionControl off = Create(host, new AgentPreferences { AutoProtectVideo = false, AutoProtectAudio = false }))
+        using (ProtectionControl off = Create(host, new AgentPreferences { AutoProtectCamera = false, AutoProtectScreen = false, AutoProtectAudio = false }))
         {
             await off.HandleDetectionAsync(Page(sensitive: true));
             AssertEqual("Camera", server.CurrentScene, "scene untouched");
@@ -160,7 +160,7 @@ internal static class ControlTests
         var coordinator = host.Services.GetRequiredService<ProtectionProviderCoordinator>();
         async Task RefreshAsync()
         {
-            await coordinator.RefreshChannelAsync(MediaChannel.Video);
+            await coordinator.RefreshPictureAsync();
             host.Policy.RefreshStatus();
         }
 
@@ -173,14 +173,14 @@ internal static class ControlTests
         // OBS is closed: nothing to protect and nothing to tell the user.
         await server.DisposeAsync();
         await RefreshAsync();
-        AssertEqual(ProtectionState.Unavailable, host.Policy.Status.Video.State, "OBS cannot be reached");
+        AssertEqual(ProtectionState.Unavailable, host.Policy.Status.PictureState(), "OBS cannot be reached");
         await control.HandleDetectionAsync(Page(sensitive: true));
-        AssertTrue(notices.Count == 0 && !host.Policy.Policy.VideoProtectionEnabled, "quiet while OBS is closed");
+        AssertTrue(notices.Count == 0 && !host.Policy.Policy.IsPictureEnabled(), "quiet while OBS is closed");
 
         // OBS runs, but CueBlind cannot reach it: told once, not with every report.
         isRunning = true;
         await control.HandleDetectionAsync(Page(sensitive: true));
-        AssertTrue(notices[^1].Status is { Video.State: not ProtectionState.Protected }, "failure shown");
+        AssertTrue(notices[^1].Status is { Camera.State: not ProtectionState.Protected, Screen.State: not ProtectionState.Protected }, "failure shown");
         int shown = notices.Count;
         await control.HandleDetectionAsync(Page(sensitive: true));
         AssertEqual(shown, notices.Count, "not again");
@@ -188,7 +188,7 @@ internal static class ControlTests
         await using var restarted = new MockObsServer(port);
         await control.HandleDetectionAsync(Page(sensitive: true));
         AssertEqual("Privacy", restarted.CurrentScene, "protected with the next report");
-        AssertEqual(ProtectionState.Protected, notices[^1].Status!.Video.State, "shown");
+        AssertEqual(ProtectionState.Protected, notices[^1].Status!.PictureState(), "shown");
 
         // What the user changes in OBS meanwhile stays.
         shown = notices.Count;
@@ -198,10 +198,10 @@ internal static class ControlTests
         AssertEqual("Camera", restarted.CurrentScene, "not taken back");
         AssertEqual(shown, notices.Count, "quiet");
         await control.HandleDetectionAsync(Page(sensitive: false));
-        await WaitAsync(() => !host.Policy.Policy.VideoProtectionEnabled, "released");
+        await WaitAsync(() => !host.Policy.Policy.IsPictureEnabled(), "released");
 
         // Automatic protection is turned on while the page is open.
-        AssertTrue(store.TrySave(new AgentPreferences { AutoProtectVideo = false, AutoProtectAudio = false }), "off");
+        AssertTrue(store.TrySave(new AgentPreferences { AutoProtectCamera = false, AutoProtectScreen = false, AutoProtectAudio = false }), "off");
         await RefreshAsync();
         await control.HandleDetectionAsync(Page(sensitive: true));
         AssertEqual("Camera", restarted.CurrentScene, "off");
@@ -217,7 +217,7 @@ internal static class ControlTests
         await using var host = await ObsSetupTests.HostFixture.StartAsync();
         var preferences = new AgentPreferences
         {
-            Hotkey = new Hotkey(ModifierKeys.None, Key.F8), AutoProtectVideo = false, AutoProtectAudio = false,
+            Hotkey = new Hotkey(ModifierKeys.None, Key.F8), AutoProtectCamera = false, AutoProtectScreen = false, AutoProtectAudio = false,
         };
         using ProtectionControl control = Create(host, preferences);
         var notices = new List<ProtectionNotice>();
@@ -225,7 +225,7 @@ internal static class ControlTests
         var coordinator = host.Services.GetRequiredService<ProtectionProviderCoordinator>();
         async Task VisitAsync()
         {
-            await coordinator.RefreshChannelAsync(MediaChannel.Video);
+            await coordinator.RefreshPictureAsync();
             host.Policy.RefreshStatus();
             await control.HandleDetectionAsync(Page(sensitive: true));
         }
@@ -281,7 +281,7 @@ internal static class ControlTests
         AssertTrue(control.IsAnyEnabled && !control.TogglesOn, "on");
 
         server.CurrentScene = "Camera";
-        await host.Services.GetRequiredService<ProtectionProviderCoordinator>().RefreshChannelAsync(MediaChannel.Video);
+        await host.Services.GetRequiredService<ProtectionProviderCoordinator>().RefreshPictureAsync();
         host.Policy.RefreshStatus();
         AssertTrue(control.IsAnyEnabled && control.TogglesOn, "partly lost");
         int before = server.Received.Count;
@@ -301,16 +301,15 @@ internal static class ControlTests
         await using var host = await ObsSetupTests.HostFixture.StartAsync();
         await host.Setup.SaveAsync(server.Port, MockObsServer.Password, "Privacy");
         using ProtectionControl control = Create(host, new AgentPreferences());
-        ProtectionTarget target = host.Policy.Policy.Allowlist.Targets.Single();
 
         Task protecting = control.HandleDetectionAsync(Page(sensitive: true));
         await WaitAsync(() => server.CurrentScene == "Privacy", "switching");
-        ProtectionStatus status = await control.SetAsync(target, enabled: false);
+        ProtectionStatus status = await control.SetPictureAsync(host.Policy.Policy, enabled: false);
         await protecting;
-        AssertTrue(!host.Policy.Policy.VideoProtectionEnabled, "off as chosen");
+        AssertTrue(!host.Policy.Policy.IsPictureEnabled(), "off as chosen");
         AssertEqual("Camera", server.CurrentScene, "the scene follows the choice");
-        AssertTrue(status.Video.State != ProtectionState.Protected, "never shown as protected");
-        AssertEqual(ProtectionState.AttentionRequired, host.Policy.Status.Video.State, "off");
+        AssertTrue(status.PictureState() != ProtectionState.Protected, "never shown as protected");
+        AssertEqual(ProtectionState.AttentionRequired, host.Policy.Status.PictureState(), "off");
     }
 
     private static async Task Automatic_ProtectsTheNextSite()
@@ -320,11 +319,10 @@ internal static class ControlTests
         await using var host = await ObsSetupTests.HostFixture.StartAsync();
         await host.Setup.SaveAsync(server.Port, MockObsServer.Password, "Privacy");
         using ProtectionControl control = Create(host, new AgentPreferences());
-        ProtectionTarget target = host.Policy.Policy.Allowlist.Targets.Single();
 
         // Turned off on one site, for example on the other monitor. It stays off there, but not on the next site.
         await control.HandleDetectionAsync(Page(sensitive: true));
-        await control.SetAsync(target, enabled: false);
+        await control.SetPictureAsync(host.Policy.Policy, enabled: false);
         await control.HandleDetectionAsync(Page(sensitive: true));
         AssertEqual("Camera", server.CurrentScene, "the user's choice");
         await control.HandleDetectionAsync(Page(sensitive: true, Other));
@@ -353,7 +351,6 @@ internal static class ControlTests
         await using var host = await ObsSetupTests.HostFixture.StartAsync();
         await host.Setup.SaveAsync(server.Port, MockObsServer.Password, "Privacy");
         var store = new PreferencesStore(Path.Combine(host.Root, "covered.json"));
-        ProtectionTarget target = host.Policy.Policy.Allowlist.Targets.Single();
         bool covered = false;
         using ProtectionControl control = Create(host, store, () => true, isBrowserCovered: () => Volatile.Read(ref covered));
         var notices = new List<ProtectionNotice>();
@@ -373,7 +370,7 @@ internal static class ControlTests
         await WaitAsync(() => server.CurrentScene == "Privacy", "protected again without a new report");
 
         // Turned off on the page: visible again is a new visit.
-        await control.SetAsync(target, enabled: false);
+        await control.SetPictureAsync(host.Policy.Policy, enabled: false);
         Volatile.Write(ref covered, true);
         await Task.Delay(ReleaseDelay * 4 + TimeSpan.FromMilliseconds(300));
         AssertEqual("Camera", server.CurrentScene, "still off");
@@ -381,11 +378,11 @@ internal static class ControlTests
         await WaitAsync(() => server.CurrentScene == "Privacy", "protected on the next visit");
 
         // The user's own protection never ends by itself.
-        await control.SetAsync(target, enabled: true);
+        await control.SetPictureAsync(host.Policy.Policy, enabled: true);
         Volatile.Write(ref covered, true);
         await Task.Delay(ReleaseDelay * 4 + TimeSpan.FromMilliseconds(300));
         AssertEqual("Privacy", server.CurrentScene, "kept for the user");
-        await control.SetAsync(target, enabled: false);
+        await control.SetPictureAsync(host.Policy.Policy, enabled: false);
 
         // Closed behind the game: the next page starts without the old state.
         await control.HandleDetectionAsync(Page(sensitive: false));
@@ -470,7 +467,7 @@ internal static class ControlTests
         string path = Path.Combine(host.Root, "restart-automatic.json");
         ProtectionControl Start() => Create(host, preferences, () => true, interval, new AutomaticProtectionStore(
             path, host.Services.GetRequiredService<ISafeAgentLogger>()));
-        ProtectionTarget Video() => host.Policy.Policy.Allowlist.Targets.Single(target => target.Channel == MediaChannel.Video);
+        ProtectionTarget Camera() => host.Policy.Policy.Allowlist.Targets.Single(target => target.Channel == MediaChannel.Camera);
         async Task StopAsync(ProtectionControl control)
         {
             control.Dispose();
@@ -500,7 +497,7 @@ internal static class ControlTests
 
         // What the user turned on is never turned off, also not after the restart.
         await control.HandleDetectionAsync(Page(sensitive: true));
-        await control.SetAsync(Video(), enabled: true);
+        await control.SetAsync(Camera(), enabled: true);
         await StopAsync(control);
         control = Start();
         await WaitAsync(() => server.Inputs["Mic"].Muted == false, "automatic part released");
@@ -508,7 +505,7 @@ internal static class ControlTests
         control.Dispose();
 
         // An unreadable record leaves the decision to the user.
-        foreach (string record in new[] { "{", "null", "[null]", "[\"Video\",\"Other\"]", "[\"Video\",\"Video\"]", "[1]" })
+        foreach (string record in new[] { "{", "null", "[null]", "[\"Camera\",\"Other\"]", "[\"Camera\",\"Camera\"]", "[\"Video\"]", "[1]" })
         {
             File.WriteAllText(path, record);
             using ProtectionControl unsure = Start();
@@ -530,7 +527,7 @@ internal static class ControlTests
         var coordinator = host.Services.GetRequiredService<ProtectionProviderCoordinator>();
         async Task RefreshAsync()
         {
-            await coordinator.RefreshChannelAsync(MediaChannel.Video);
+            await coordinator.RefreshPictureAsync();
             host.Policy.RefreshStatus();
         }
 
@@ -538,15 +535,15 @@ internal static class ControlTests
         AssertTrue(!server.SceneItems["Camera"][0].IsEnabled, "hidden");
         await server.DisposeAsync();
         await RefreshAsync();
-        AssertEqual(ProtectionState.Unavailable, host.Policy.Status.Video.State, "OBS closed");
+        AssertEqual(ProtectionState.Unavailable, host.Policy.Status.PictureState(), "OBS closed");
         await control.HandleDetectionAsync(Page(sensitive: false));
         await Task.Delay(ReleaseDelay * 3);
-        AssertTrue(host.Policy.Policy.VideoProtectionEnabled, "still to be undone");
+        AssertTrue(host.Policy.Policy.IsPictureEnabled(), "still to be undone");
 
         await using var restarted = new MockObsServer(port);
         restarted.SceneItems["Camera"] = [new ObsSceneItem("Cam", "dshow_input", false, false, 1)];
         await RefreshAsync();
-        await WaitAsync(() => restarted.SceneItems["Camera"][0].IsEnabled && !host.Policy.Policy.VideoProtectionEnabled, "undone");
+        await WaitAsync(() => restarted.SceneItems["Camera"][0].IsEnabled && !host.Policy.Policy.IsPictureEnabled(), "undone");
     }
 
     private static async Task Automatic_NeverOverridesTheUser()
@@ -555,20 +552,19 @@ internal static class ControlTests
         await using var host = await ObsSetupTests.HostFixture.StartAsync();
         await host.Setup.SaveAsync(server.Port, MockObsServer.Password, "Privacy");
         using ProtectionControl control = Create(host, new AgentPreferences { AutoProtectAudio = false });
-        ProtectionTarget target = host.Policy.Policy.Allowlist.Targets.Single();
 
         // Turned on by the user before the page: leaving the page keeps it.
-        await control.SetAsync(target, enabled: true);
+        await control.SetPictureAsync(host.Policy.Policy, enabled: true);
         await control.HandleDetectionAsync(Page(sensitive: true));
         await control.HandleDetectionAsync(Page(sensitive: false));
         await Task.Delay(ReleaseDelay * 2);
         AssertEqual("Privacy", server.CurrentScene, "the user's protection is kept");
-        await control.SetAsync(target, enabled: false);
+        await control.SetPictureAsync(host.Policy.Policy, enabled: false);
 
         // Turned off by the user on the page: the next step of the login does not turn it on again.
         await control.HandleDetectionAsync(Page(sensitive: true));
         AssertEqual("Privacy", server.CurrentScene, "automatic");
-        await control.SetAsync(target, enabled: false);
+        await control.SetPictureAsync(host.Policy.Policy, enabled: false);
         await control.HandleDetectionAsync(Page(sensitive: false));
         await control.HandleDetectionAsync(Page(sensitive: true));
         AssertEqual("Camera", server.CurrentScene, "the user's choice is kept on this page");
@@ -580,7 +576,7 @@ internal static class ControlTests
         AssertEqual("Privacy", server.CurrentScene, "next visit");
 
         // Turned on by the user on the page: it becomes the user's.
-        await control.SetAsync(target, enabled: true);
+        await control.SetPictureAsync(host.Policy.Policy, enabled: true);
         await control.HandleDetectionAsync(Page(sensitive: false));
         await Task.Delay(ReleaseDelay * 2);
         AssertEqual("Privacy", server.CurrentScene, "not released");
@@ -593,13 +589,14 @@ internal static class ControlTests
         {
             var store = new PreferencesStore(path);
             AssertEqual(new AgentPreferences(), store.Current, "defaults");
-            AssertTrue(store.Current is { Hotkey: null, AutoProtectVideo: true, AutoProtectAudio: true }, "automatic by default");
+            AssertTrue(store.Current is { Hotkey: null, AutoProtectCamera: true, AutoProtectScreen: true, AutoProtectAudio: true }, "automatic by default");
             var chosen = new AgentPreferences
             {
                 Hotkey = new Hotkey(ModifierKeys.Control, Key.F8),
                 OverlayPosition = OverlayPosition.BottomRight,
                 OverlayMonitor = @"\\.\DISPLAY2",
-                AutoProtectVideo = false,
+                AutoProtectCamera = false,
+                AutoProtectScreen = false,
                 AutoRelease = false,
             };
             AssertTrue(store.TrySave(chosen), "saved");
@@ -639,7 +636,7 @@ internal static class ControlTests
                 "updated");
             AssertTrue(updated.TrySave(updated.Current with { AutoProtectAudio = false }), "turned off by the user");
             AssertTrue(
-                new PreferencesStore(path).Current is { AutoProtectVideo: true, AutoProtectAudio: false },
+                new PreferencesStore(path).Current is { AutoProtectCamera: true, AutoProtectScreen: true, AutoProtectAudio: false },
                 "the later choice is kept");
 
             File.Delete(path);
@@ -704,7 +701,7 @@ internal static class ControlTests
         AssertTrue(preferences.Current.Hotkey is null, "nothing saved");
 
         available = true;
-        AssertTrue(model is { AutoProtectVideo: true, AutoProtectAudio: true }, "automatic by default");
+        AssertTrue(model is { AutoProtectCamera: true, AutoProtectScreen: true, AutoProtectAudio: true }, "automatic by default");
         model.AutoProtectAudio = false;
         model.SelectedPosition = model.Positions.Single(choice => choice.Position == OverlayPosition.TopRight);
         AssertTrue(model.Save() && model.Message.Contains("OBS 설정"), "saved, but OBS is not set up");
@@ -713,7 +710,7 @@ internal static class ControlTests
         AssertTrue(model.Save() && model.Message.Contains("팝업"), "the browser part is explained");
 
         var reopened = new ControlSettingsViewModel(preferences, host.Policy, host.Services.GetRequiredService<AutoStart>(), _ => true);
-        AssertTrue(reopened is { HotkeyText: "Ctrl + F8", AutoProtectVideo: true, SelectedPosition.Name: "오른쪽 위" }, "shown again");
+        AssertTrue(reopened is { HotkeyText: "Ctrl + F8", AutoProtectCamera: true, AutoProtectScreen: true, SelectedPosition.Name: "오른쪽 위" }, "shown again");
         AssertTrue(reopened.SelectedMonitor.Device is null, "the monitor in use by default");
         DisplayMonitor[] monitors =
         [
@@ -732,7 +729,8 @@ internal static class ControlTests
         AssertEqual("모니터 2 (연결 안 됨)", OpenWith(monitors[0]).SelectedMonitor.Name, "a missing monitor stays chosen");
         AssertTrue(DisplayMonitor.Find("missing") is { IsPrimary: true }, "the primary monitor is used meanwhile");
         reopened.ClearHotkey();
-        reopened.AutoProtectVideo = false;
+        reopened.AutoProtectCamera = false;
+        reopened.AutoProtectScreen = false;
         AssertTrue(reopened.Save(), "cleared");
         AssertEqual(ProtectionMode.Manual, host.Policy.Policy.Mode, "manual again");
         AssertTrue(preferences.Current.Hotkey is null, "no shortcut");
@@ -819,7 +817,7 @@ internal static class ControlTests
         await done.Task;
     }
 
-    private static ProtectionControl Create(ObsSetupTests.HostFixture host, AgentPreferences preferences)
+    internal static ProtectionControl Create(ObsSetupTests.HostFixture host, AgentPreferences preferences)
     {
         var store = new PreferencesStore(Path.Combine(host.Root, "test-preferences.json"));
         AssertTrue(store.TrySave(preferences), "preferences written");

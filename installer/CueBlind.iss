@@ -56,6 +56,10 @@ OutputBaseFilename={#StringChange(AppName, " ", "-")}-Setup-{#AppVersion}
 [Languages]
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 
+[InstallDelete]
+; The name before 0.11.1. Chrome kept running the old code after an update until the file got a new name.
+Type: files; Name: "{app}\extension\background.js"
+
 [Files]
 ; The extension updates itself when it sees another version in its manifest, so that file comes last.
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "\extension\manifest.json"; Flags: ignoreversion recursesubdirs

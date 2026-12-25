@@ -25,7 +25,7 @@ public sealed class ObsAudioProtectionProvider : ObsProtectionProvider
             settings,
             credentials,
             TargetMediaPath,
-            UnavailableProtectionStatusProvider.AudioNotConfiguredDetail,
+            ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Audio),
             ObsChanges.Inputs)
     {
         ArgumentNullException.ThrowIfNull(restore);

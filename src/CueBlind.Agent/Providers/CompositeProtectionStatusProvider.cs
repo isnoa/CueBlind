@@ -10,22 +10,22 @@ namespace CueBlind.Agent.Providers;
 public sealed class CompositeProtectionStatusProvider : IProtectionStatusProvider
 {
     private readonly object _sync = new();
-    private ProtectionChannelObservation _audio;
-    private ProtectionChannelObservation _video;
-
-    public CompositeProtectionStatusProvider()
-    {
-        _audio = ProtectionChannelObservation.Unavailable(
-            UnavailableProtectionStatusProvider.AudioNotConfiguredDetail);
-        _video = ProtectionChannelObservation.Unavailable(
-            UnavailableProtectionStatusProvider.VideoNotConfiguredDetail);
-    }
+    private readonly Dictionary<MediaChannel, ProtectionChannelObservation> _channels =
+        Enum.GetValues<MediaChannel>().ToDictionary(
+            channel => channel,
+            channel => ProtectionChannelObservation.Unavailable(ProtectionProviderDetailCodes.NotConfigured(channel)));
 
     public ProtectionStatus GetStatus()
     {
         lock (_sync)
         {
-            return CreateStatusLocked();
+            return ProtectionStatus.Create(
+                ToContractObservation(_channels[MediaChannel.Camera]),
+                ToContractObservation(_channels[MediaChannel.Screen]),
+                ToContractObservation(_channels[MediaChannel.Audio]),
+                Enum.GetValues<MediaChannel>()
+                    .SelectMany(channel => _channels[channel].Details)
+                    .Distinct(StringComparer.Ordinal));
         }
     }
 
@@ -36,31 +36,8 @@ public sealed class CompositeProtectionStatusProvider : IProtectionStatusProvide
 
         lock (_sync)
         {
-            switch (channel)
-            {
-                case MediaChannel.Audio:
-                    _audio = observation;
-                    break;
-                case MediaChannel.Video:
-                    _video = observation;
-                    break;
-                default:
-                    throw new ArgumentOutOfRangeException(nameof(channel));
-            }
+            _channels[channel] = observation;
         }
-    }
-
-    private ProtectionStatus CreateStatusLocked()
-    {
-        ProtectionObservation audio = ToContractObservation(_audio);
-        ProtectionObservation video = ToContractObservation(_video);
-
-        string[] details = _audio.Details
-            .Concat(_video.Details)
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-
-        return ProtectionStatus.Create(audio, video, details);
     }
 
     private static ProtectionObservation ToContractObservation(ProtectionChannelObservation observation)

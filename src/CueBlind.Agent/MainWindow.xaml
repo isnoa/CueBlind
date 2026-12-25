@@ -49,7 +49,9 @@
 
         <Border Style="{StaticResource Card}">
             <StackPanel>
-                <ContentControl Content="{Binding Video}" ContentTemplate="{StaticResource Channel}" Focusable="False" />
+                <ContentControl Content="{Binding Camera}" ContentTemplate="{StaticResource Channel}" Focusable="False" />
+                <Border Style="{StaticResource Divider}" />
+                <ContentControl Content="{Binding Screen}" ContentTemplate="{StaticResource Channel}" Focusable="False" />
                 <Border Style="{StaticResource Divider}" />
                 <ContentControl Content="{Binding Audio}" ContentTemplate="{StaticResource Channel}" Focusable="False" />
             </StackPanel>
@@ -59,7 +61,7 @@
                 Style="{StaticResource Row}"
                 Click="OnOpenObsSettings"
                 Content="OBS 설정"
-                Tag="OBS 연결, 보호할 때 막을 캠·화면·소리" />
+                Tag="OBS 연결, 보호할 때 막을 카메라·화면·소리" />
         <Button x:Name="ControlSettingsButton"
                 Style="{StaticResource Row}"
                 Click="OnOpenControlSettings"

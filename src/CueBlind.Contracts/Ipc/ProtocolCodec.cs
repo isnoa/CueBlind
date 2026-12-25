@@ -134,8 +134,9 @@ public static class ProtocolCodec
                 case ProtectionSetMessage set:
                     WriteRequestId(writer, set.RequestId);
                     writer.WriteString("target", set.Target);
+                    writer.WriteBoolean("cameraProtection", set.CameraProtection);
+                    writer.WriteBoolean("screenProtection", set.ScreenProtection);
                     writer.WriteBoolean("audioProtection", set.AudioProtection);
-                    writer.WriteBoolean("videoProtection", set.VideoProtection);
                     writer.WriteString("source", ProtocolWireNames.ToWire(set.Source));
                     break;
 
@@ -146,8 +147,9 @@ public static class ProtocolCodec
                 case ProtectionStatusMessage status:
                     WriteRequestId(writer, status.RequestId);
                     writer.WriteString("overall", ProtocolWireNames.ToWire(status.Overall));
+                    writer.WriteString("camera", ProtocolWireNames.ToWire(status.Camera));
+                    writer.WriteString("screen", ProtocolWireNames.ToWire(status.Screen));
                     writer.WriteString("audio", ProtocolWireNames.ToWire(status.Audio));
-                    writer.WriteString("video", ProtocolWireNames.ToWire(status.Video));
                     writer.WritePropertyName("details");
                     writer.WriteStartArray();
                     foreach (string detail in status.Details)
@@ -315,7 +317,10 @@ public static class ProtocolCodec
         string requestId)
     {
         string[] allowed =
-            ["schemaVersion", "type", "requestId", "target", "audioProtection", "videoProtection", "source"];
+        [
+            "schemaVersion", "type", "requestId", "target",
+            "cameraProtection", "screenProtection", "audioProtection", "source",
+        ];
         if (!TryValidateAllowedFields(properties, allowed, out ProtocolErrorCode fieldError))
         {
             return Failure(fieldError, requestId);
@@ -327,8 +332,9 @@ public static class ProtocolCodec
             return Failure(ProtocolErrorCode.InvalidSchema, requestId);
         }
 
-        if (!TryGetBool(properties, "audioProtection", out bool audioProtection)
-            || !TryGetBool(properties, "videoProtection", out bool videoProtection))
+        if (!TryGetBool(properties, "cameraProtection", out bool cameraProtection)
+            || !TryGetBool(properties, "screenProtection", out bool screenProtection)
+            || !TryGetBool(properties, "audioProtection", out bool audioProtection))
         {
             return Failure(ProtocolErrorCode.InvalidSchema, requestId);
         }
@@ -340,7 +346,8 @@ public static class ProtocolCodec
         }
 
         return ProtocolParseResult.Success(
-            ProtectionSetMessage.Create(requestId, target, audioProtection, videoProtection, source));
+            ProtectionSetMessage.Create(
+                requestId, target, cameraProtection, screenProtection, audioProtection, source));
     }
 
     private static ProtocolParseResult ParseProtectionQuery(
@@ -357,15 +364,16 @@ public static class ProtocolCodec
         Dictionary<string, JsonElement> properties,
         string requestId)
     {
-        string[] allowed = ["schemaVersion", "type", "requestId", "overall", "audio", "video", "details"];
+        string[] allowed = ["schemaVersion", "type", "requestId", "overall", "camera", "screen", "audio", "details"];
         if (!TryValidateAllowedFields(properties, allowed, out ProtocolErrorCode fieldError))
         {
             return Failure(fieldError, requestId);
         }
 
         if (!TryParseProtectionState(properties, "overall", out ProtectionState overall)
-            || !TryParseProtectionState(properties, "audio", out ProtectionState audio)
-            || !TryParseProtectionState(properties, "video", out ProtectionState video))
+            || !TryParseProtectionState(properties, "camera", out ProtectionState camera)
+            || !TryParseProtectionState(properties, "screen", out ProtectionState screen)
+            || !TryParseProtectionState(properties, "audio", out ProtectionState audio))
         {
             return Failure(ProtocolErrorCode.InvalidSchema, requestId);
         }
@@ -377,7 +385,7 @@ public static class ProtocolCodec
         }
 
         return ProtocolParseResult.Success(
-            ProtectionStatusMessage.FromWireStates(requestId, overall, audio, video, details));
+            ProtectionStatusMessage.FromWireStates(requestId, overall, camera, screen, audio, details));
     }
 
     private static ProtocolParseResult ParseProtocolError(Dictionary<string, JsonElement> properties)

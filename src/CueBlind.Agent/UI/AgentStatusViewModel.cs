@@ -33,11 +33,11 @@ public sealed class AgentStatusViewModel : INotifyPropertyChanged, IDisposable
     public ChannelStatus Overall => ProtectionStatusPresenter.DescribeOverall(
         _policyService.Policy, _policyService.Status, _preferences.Current.Hotkey);
 
-    public ChannelStatus Audio => ProtectionStatusPresenter.DescribeChannel(
-        _policyService.Policy, _policyService.Status, MediaChannel.Audio);
+    public ChannelStatus Camera => Describe(MediaChannel.Camera);
 
-    public ChannelStatus Video => ProtectionStatusPresenter.DescribeChannel(
-        _policyService.Policy, _policyService.Status, MediaChannel.Video);
+    public ChannelStatus Screen => Describe(MediaChannel.Screen);
+
+    public ChannelStatus Audio => Describe(MediaChannel.Audio);
 
     public ImageSource Shield
     {
@@ -67,6 +67,9 @@ public sealed class AgentStatusViewModel : INotifyPropertyChanged, IDisposable
 
     /// <summary>Shows changed settings.</summary>
     public void Refresh() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+
+    private ChannelStatus Describe(MediaChannel channel) =>
+        ProtectionStatusPresenter.DescribeChannel(_policyService.Policy, _policyService.Status, channel);
 
     private void OnStateChanged(object? sender, EventArgs e) => Refresh();
 }

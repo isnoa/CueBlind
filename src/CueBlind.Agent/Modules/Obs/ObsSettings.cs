@@ -2,10 +2,11 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using CueBlind.Contracts.Protection;
 
 namespace CueBlind.Agent.Modules.Obs;
 
-/// <summary>How video protection keeps the camera and the screen out of the OBS output.</summary>
+/// <summary>How protection keeps the camera and the screen out of the OBS output.</summary>
 public enum ObsVideoMethod
 {
     /// <summary>Switches to the privacy scene.</summary>
@@ -31,6 +32,13 @@ public sealed record ObsSettings
     [JsonConverter(typeof(JsonStringEnumConverter<ObsVideoMethod>))]
     public ObsVideoMethod VideoMethod { get; init; }
 
+    /// <summary>Both were always protected until they became separate choices.</summary>
+    [JsonPropertyName("protectCamera")]
+    public bool ProtectCamera { get; init; } = true;
+
+    [JsonPropertyName("protectScreen")]
+    public bool ProtectScreen { get; init; } = true;
+
     /// <summary>True when the user allowed audio protection to mute the microphones in OBS.</summary>
     [JsonPropertyName("muteMicrophones")]
     public bool MuteMicrophones { get; init; }
@@ -45,6 +53,14 @@ public sealed record ObsSettings
     /// <summary>Names of inputs that audio protection does not mute.</summary>
     [JsonPropertyName("keepAudible")]
     public IReadOnlyList<string> KeepAudible { get; init; } = [];
+
+    public bool Protects(MediaChannel channel) => channel switch
+    {
+        MediaChannel.Camera => ProtectCamera,
+        MediaChannel.Screen => ProtectScreen,
+        MediaChannel.Audio => MuteMicrophones,
+        _ => throw new ArgumentOutOfRangeException(nameof(channel)),
+    };
 }
 
 public enum ObsSettingsStatus

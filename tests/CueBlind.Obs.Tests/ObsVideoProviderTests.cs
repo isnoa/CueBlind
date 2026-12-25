@@ -18,12 +18,9 @@ namespace CueBlind.Obs.Tests;
 internal static class ObsVideoProviderTests
 {
     private const string Privacy = "Privacy";
+    private const string DisabledByUser = "protection_disabled_by_user";
 
-    private static readonly ProtectionTarget Target = ProtectionTarget.Create(
-        "obs_video",
-        ObsVideoProtectionProvider.TargetApplicationId,
-        ObsVideoProtectionProvider.TargetMediaPath,
-        MediaChannel.Video);
+    private static readonly IReadOnlyList<ProtectionTarget> Targets = [.. ObsSetupService.CreatePictureTargets()];
 
     public static IEnumerable<(string Name, Func<Task> Run)> GetTests()
     {
@@ -71,9 +68,9 @@ internal static class ObsVideoProviderTests
         fixture.AssertVideo(ProtectionState.Protected, ObsDetailCodes.ProgramSceneVerified);
 
         await fixture.SetAsync(false);
-        fixture.AssertVideo(ProtectionState.AttentionRequired, ProtectionProviderDetailCodes.VideoDisabledByUser);
+        fixture.AssertVideo(ProtectionState.AttentionRequired, DisabledByUser);
         AssertEqual("Camera", server.CurrentScene, "previous scene restored");
-        AssertEqual(1, server.Connections, "one connection reused");
+        AssertEqual(2, server.Connections, "one connection for each channel, reused");
     }
 
     private static async Task Provider_RestoresTheSceneThatWasActive()
@@ -149,7 +146,8 @@ internal static class ObsVideoProviderTests
             socket,
             IsSwitch(request) ? MockObsServer.Response(request, true, 100) : server.Answer(request));
         await fixture.SetAsync(false);
-        fixture.AssertVideo(ProtectionState.Unknown, ProtectionProviderDetailCodes.DeactivationUnconfirmed);
+        // The last one returns to the scene from before, so it is the one that notices.
+        fixture.AssertReported(ProtectionProviderDetailCodes.DeactivationUnconfirmed);
     }
 
     private static async Task Provider_SceneChangeDuringVerificationIsNotProtected()
@@ -166,9 +164,9 @@ internal static class ObsVideoProviderTests
                 server.CurrentScene = "Camera";
             }
         };
-        await fixture.SetAsync(true);
+        await fixture.SetAsync(true, MediaChannel.Camera);
         AssertEqual(2, cursorReads, "scene changed during verification");
-        fixture.AssertVideo(ProtectionState.AttentionRequired, ObsDetailCodes.PrivacySceneInactive);
+        fixture.AssertChannel(MediaChannel.Camera, ProtectionState.AttentionRequired, ObsDetailCodes.PrivacySceneInactive);
     }
 
     private static async Task Provider_RecheckDetectsSceneChangeAndObsExit()
@@ -178,7 +176,7 @@ internal static class ObsVideoProviderTests
         {
             await fixture.SetAsync(true);
             server.CurrentScene = "Camera";
-            AssertTrue(await fixture.Coordinator.RecheckChannelAsync(MediaChannel.Video), "change reported");
+            AssertTrue(await fixture.RecheckAsync(), "change reported");
             fixture.AssertVideo(ProtectionState.AttentionRequired, ObsDetailCodes.PrivacySceneInactive);
             AssertEqual("Camera", server.CurrentScene, "recheck never switches");
         }
@@ -187,7 +185,7 @@ internal static class ObsVideoProviderTests
         await using var other = await Fixture.StartAsync(exiting.Port);
         await other.SetAsync(true);
         await exiting.DisposeAsync();
-        AssertTrue(await other.Coordinator.RecheckChannelAsync(MediaChannel.Video), "OBS exit reported");
+        AssertTrue(await other.RecheckAsync(), "OBS exit reported");
         other.AssertVideo(ProtectionState.Unavailable, ObsDetailCodes.NotReachable);
     }
 
@@ -200,7 +198,7 @@ internal static class ObsVideoProviderTests
             await using var fixture = await Fixture.StartAsync(server.Port);
             await fixture.SetAsync(true);
             server.KillConnection();
-            await fixture.Coordinator.RecheckChannelAsync(MediaChannel.Video);
+            await fixture.RecheckAsync();
             fixture.AssertVideo(ProtectionState.Protected, ObsDetailCodes.ProgramSceneVerified);
         }
     }
@@ -242,7 +240,7 @@ internal static class ObsVideoProviderTests
                 await server.SwitchSceneAsync("Camera");
             }
         };
-        await host.SetVideoAsync(true);
+        await host.SetCameraAsync(true);
         AssertTrue(sceneReads >= 3, "changed after the last check");
         await WaitForVideoAsync(host, ProtectionState.AttentionRequired, "change during apply");
     }
@@ -254,23 +252,23 @@ internal static class ObsVideoProviderTests
         await closed.DisposeAsync();
         await using var fixture = await Fixture.StartAsync(port);
         fixture.AssertVideo(ProtectionState.Unavailable, ObsDetailCodes.NotReachable);
-        AssertTrue(!await fixture.Coordinator.RecheckChannelAsync(MediaChannel.Video), "nothing changed yet");
+        AssertTrue(!await fixture.RecheckAsync(), "nothing changed yet");
 
         await using var server = new MockObsServer(port);
-        AssertTrue(await fixture.Coordinator.RecheckChannelAsync(MediaChannel.Video), "OBS was started");
+        AssertTrue(await fixture.RecheckAsync(), "OBS was started");
         fixture.AssertVideo(ProtectionState.AttentionRequired, ObsDetailCodes.PrivacySceneInactive);
         AssertEqual("Camera", server.CurrentScene, "a recheck never switches");
 
         // Once OBS answers, protection that is off is not asked for again.
         int requests = server.Received.Count;
-        AssertTrue(!await fixture.Coordinator.RecheckChannelAsync(MediaChannel.Video), "off");
+        AssertTrue(!await fixture.RecheckAsync(), "off");
         AssertEqual(requests, server.Received.Count, "no request");
 
         // A refused command is no lost connection, so its reason stays visible.
         server.CurrentScene = Privacy;
         await fixture.SetAsync(false);
         fixture.AssertVideo(ProtectionState.Unavailable, ObsDetailCodes.PreviousSceneUnknown);
-        AssertTrue(!await fixture.Coordinator.RecheckChannelAsync(MediaChannel.Video), "refused");
+        AssertTrue(!await fixture.RecheckAsync(), "refused");
         fixture.AssertVideo(ProtectionState.Unavailable, ObsDetailCodes.PreviousSceneUnknown);
     }
 
@@ -279,7 +277,7 @@ internal static class ObsVideoProviderTests
         var server = new MockObsServer();
         await using ObsSetupTests.HostFixture host = await ObsSetupTests.HostFixture.StartAsync();
         await host.Setup.SaveAsync(server.Port, MockObsServer.Password, Privacy);
-        AssertEqual(ProtectionState.AttentionRequired, host.Policy.Status.Video.State, "connected");
+        AssertEqual(ProtectionState.AttentionRequired, host.Policy.Status.PictureState(), "connected");
         await server.DisposeAsync();
         await WaitForVideoAsync(host, ProtectionState.Unavailable, "OBS exit");
     }
@@ -302,7 +300,7 @@ internal static class ObsVideoProviderTests
         await host.SetVideoAsync(false);
         await server.SwitchSceneAsync(Privacy);
         await Task.Delay(500);
-        AssertEqual(ProtectionState.AttentionRequired, host.Policy.Status.Video.State, "stays off");
+        AssertEqual(ProtectionState.AttentionRequired, host.Policy.Status.PictureState(), "stays off");
     }
 
     private static async Task Provider_CameraInPrivacySceneIsNeverProtected()
@@ -321,28 +319,42 @@ internal static class ObsVideoProviderTests
             ([Nested("Overlay")], ObsDetailCodes.ProgramSceneVerified),
             ([Input("dshow_input", enabled: false)], ObsDetailCodes.ProgramSceneVerified),
             ([Nested("Nested", enabled: false)], ObsDetailCodes.ProgramSceneVerified),
-            ([Input("dshow_input")], ObsDetailCodes.PrivacySceneHasCamera),
-            ([Input("browser_source"), Input("dshow_input")], ObsDetailCodes.PrivacySceneHasCamera),
-            ([Nested("Nested")], ObsDetailCodes.PrivacySceneHasCamera),
-            ([Input("monitor_capture")], ObsDetailCodes.PrivacySceneUnverified),
             ([Input("some_plugin_v2"), Input("image_source")], ObsDetailCodes.PrivacySceneUnverified),
+            ([Input("dshow_input"), Input("some_plugin")], ObsDetailCodes.PrivacySceneHasSource),
+            ([Nested("Nested")], ObsDetailCodes.PrivacySceneHasSource),
+            ([Input("browser_source"), Input("dshow_input")], ObsDetailCodes.PrivacySceneHasSource),
         })
         {
             server.SceneItems[Privacy] = items;
             await fixture.SetAsync(true);
-            fixture.AssertVideo(
-                detail switch
-                {
-                    ObsDetailCodes.ProgramSceneVerified => ProtectionState.Protected,
-                    ObsDetailCodes.PrivacySceneHasCamera => ProtectionState.AttentionRequired,
-                    _ => ProtectionState.Unknown,
-                },
-                detail);
+            fixture.AssertChannel(MediaChannel.Camera, Expected(detail), detail);
+        }
+
+        // Each channel is judged only by what can show it.
+        const string Fine = ObsDetailCodes.ProgramSceneVerified, Bad = ObsDetailCodes.PrivacySceneHasSource;
+        foreach (var (kind, camera, screen) in new[]
+        {
+            ("dshow_input", Bad, Fine), ("decklink-input", Bad, Fine), ("monitor_capture", Fine, Bad), ("window_capture", Fine, Bad),
+            ("game_capture", Fine, Bad), ("browser_source", Fine, Bad), ("ffmpeg_source", Fine, Bad), ("vlc_source", Fine, Bad),
+            ("some_plugin_v2", ObsDetailCodes.PrivacySceneUnverified, ObsDetailCodes.PrivacySceneUnverified),
+        })
+        {
+            server.SceneItems[Privacy] = [Input(kind)];
+            await fixture.SetAsync(true);
+            fixture.AssertChannel(MediaChannel.Camera, Expected(camera), camera);
+            fixture.AssertChannel(MediaChannel.Screen, Expected(screen), screen);
         }
 
         await fixture.SetAsync(false);
-        fixture.AssertVideo(ProtectionState.AttentionRequired, ProtectionProviderDetailCodes.VideoDisabledByUser);
+        fixture.AssertVideo(ProtectionState.AttentionRequired, DisabledByUser);
     }
+
+    private static ProtectionState Expected(string detail) => detail switch
+    {
+        ObsDetailCodes.ProgramSceneVerified => ProtectionState.Protected,
+        ObsDetailCodes.PrivacySceneHasSource => ProtectionState.AttentionRequired,
+        _ => ProtectionState.Unknown,
+    };
 
     private static async Task Host_NoticesCameraAddedToPrivacyScene()
     {
@@ -357,7 +369,7 @@ internal static class ObsVideoProviderTests
         await server.ChangeItemsAsync(Privacy, "SceneItemCreated", camera);
         await WaitForVideoAsync(host, ProtectionState.AttentionRequired, "camera added");
         ObsSaveResult result = await host.Setup.SaveAsync(server.Port, null, Privacy);
-        AssertEqual(ObsDetailCodes.PrivacySceneHasCamera, result.ContentProblem, "warned when saving");
+        AssertEqual("obs_privacy_scene_has_source:camera", result.ContentProblems.Single(), "warned when saving");
 
         await server.ChangeItemsAsync(Privacy, "SceneItemEnableStateChanged", camera with { IsEnabled = false });
         await WaitForVideoAsync(host, ProtectionState.Protected, "camera hidden");
@@ -405,7 +417,7 @@ internal static class ObsVideoProviderTests
         await fixture.SetAsync(true);
 
         await fixture.SetAsync(false);
-        fixture.AssertVideo(ProtectionState.AttentionRequired, ProtectionProviderDetailCodes.VideoDisabledByUser);
+        fixture.AssertVideo(ProtectionState.AttentionRequired, DisabledByUser);
         AssertEqual("Cam,Screen,Logo,Mic,Group", Visible(server, "Camera"), "what the user hid stays hidden");
         AssertEqual("Game,Title", Visible(server, "Group"), "group restored");
 
@@ -414,7 +426,8 @@ internal static class ObsVideoProviderTests
         await fixture.SetAsync(true);
         fixture.AssertVideo(ProtectionState.Protected, ObsDetailCodes.SourcesHidden);
         await fixture.SetAsync(false);
-        fixture.AssertVideo(ProtectionState.Unavailable, ObsDetailCodes.SourcesLeftHidden);
+        fixture.AssertChannel(MediaChannel.Camera, ProtectionState.Unavailable, ObsDetailCodes.SourcesLeftHidden);
+        fixture.AssertChannel(MediaChannel.Screen, ProtectionState.AttentionRequired, DisabledByUser);
         AssertEqual("", Visible(server, "Camera"), "camera not exposed");
     }
 
@@ -422,13 +435,15 @@ internal static class ObsVideoProviderTests
     {
         await using MockObsServer server = CreateSceneWithSources();
         server.Inputs["Game"] = ("game_capture", null);
+        server.Inputs["Screen"] = ("monitor_capture", null);
         await using ObsSetupTests.HostFixture host = await ObsSetupTests.HostFixture.StartAsync();
         Task<ObsSaveResult> Save(ObsVideoMethod method, params string[] names) => host.Setup.SaveAsync(
             server.Port, MockObsServer.Password, Privacy, videoMethod: method, keepVisible: names);
-        void AssertDetail(string detail) => AssertTrue(host.Policy.Status.Details.Contains(detail), detail);
+        void AssertDetail(string detail) => AssertTrue(
+            host.Policy.Status.Details.Contains(ObsDetailCodes.For(MediaChannel.Screen, detail)), detail);
 
         ObsSaveResult saved = await Save(ObsVideoMethod.HideSources, "Game");
-        AssertEqual("Cam,Screen", string.Join(',', saved.SourcesToHide!), "excluded source not listed");
+        AssertEqual(0, saved.NothingToProtect.Count, "camera and screen to hide");
         AssertEqual(ProtectionState.Protected, await host.SetVideoAsync(true), "protected");
         AssertDetail(ObsDetailCodes.SourcesExcluded);
         AssertEqual("Logo,Mic,Group", Visible(server, "Camera"), "others hidden");
@@ -448,15 +463,16 @@ internal static class ObsVideoProviderTests
         AssertEqual("Cam,Screen,Logo,Mic,Group", Visible(server, "Camera"), "restored");
         AssertEqual("Game,New cam", Visible(server, "Group"), "group restored");
 
-        await AssertDetailAsync(ObsDetailCodes.NoSourceSelected, () => Save(ObsVideoMethod.HideSources, "Game", "Webcam"));
+        await AssertDetailAsync(
+            ObsDetailCodes.NoSourceSelected, () => Save(ObsVideoMethod.HideSources, "Game", "Screen", "Webcam"));
         AssertEqual("Game,Cam", string.Join(',', host.Setup.LoadSettings()!.KeepVisible), "previous choice kept");
 
         // The privacy scene may show an avatar, but still no camera.
         server.SceneItems[Privacy] = [Source(1, "Game", "game_capture")];
         saved = await Save(ObsVideoMethod.SwitchScene);
-        AssertEqual(ObsDetailCodes.PrivacySceneUnverified, saved.ContentProblem, "not excluded");
+        AssertEqual("obs_privacy_scene_has_source:screen", saved.ContentProblems.Single(), "not excluded");
         saved = await Save(ObsVideoMethod.SwitchScene, "Game");
-        AssertTrue(saved.ContentProblem is null, "allowed by the user");
+        AssertTrue(saved.ContentProblems.Count == 0, "allowed by the user");
         AssertEqual(ProtectionState.Protected, await host.SetVideoAsync(true), "protected with the avatar");
         AssertDetail(ObsDetailCodes.SourcesExcluded);
         server.SceneItems[Privacy] = [Source(1, "Game", "game_capture"), Source(2, "Cam", "dshow_input")];
@@ -486,7 +502,7 @@ internal static class ObsVideoProviderTests
         await using ObsSetupTests.HostFixture host = await ObsSetupTests.HostFixture.StartAsync();
         ObsSaveResult saved = await host.Setup.SaveAsync(
             server.Port, MockObsServer.Password, "", videoMethod: ObsVideoMethod.HideSources);
-        AssertEqual("Cam,Screen,Game", string.Join(',', saved.SourcesToHide!), "sources listed before anything changes");
+        AssertEqual(0, saved.NothingToProtect.Count, "camera and screen to hide");
         AssertEqual(ProtectionState.Protected, await host.SetVideoAsync(true), "protected without a privacy scene");
 
         await Task.Delay(300);
@@ -544,9 +560,9 @@ internal static class ObsVideoProviderTests
     private static async Task WaitForVideoAsync(ObsSetupTests.HostFixture host, ProtectionState expected, string context)
     {
         var elapsed = Stopwatch.StartNew();
-        while (host.Policy.Status.Video.State != expected)
+        while (host.Policy.Status.PictureState() != expected)
         {
-            AssertTrue(elapsed.Elapsed < Prompt, $"{context}: still {host.Policy.Status.Video.State}");
+            AssertTrue(elapsed.Elapsed < Prompt, $"{context}: still {host.Policy.Status.PictureState()}");
             await Task.Delay(10);
         }
     }
@@ -631,8 +647,8 @@ internal static class ObsVideoProviderTests
 
         server.CurrentScene = "Camera";
         await fixture.Coordinator.ApplyAsync(
-            MediaChannel.Video,
-            ProtectionTarget.Create("other", "zoom", "camera", MediaChannel.Video),
+            MediaChannel.Camera,
+            ProtectionTarget.Create("other", "zoom", "camera", MediaChannel.Camera),
             enableProtection: true);
         fixture.AssertVideo(ProtectionState.Unavailable, ObsDetailCodes.TargetUnsupported);
         AssertEqual("Camera", server.CurrentScene, "unsupported target ignored");
@@ -729,8 +745,8 @@ internal static class ObsVideoProviderTests
                 await runtime.StartAsync();
                 IPolicyExecutionService policy = runtime.Services.GetRequiredService<IPolicyExecutionService>();
                 string expected = configured
-                    ? ObsDetailCodes.PrivacySceneInactive
-                    : UnavailableProtectionStatusProvider.VideoNotConfiguredDetail;
+                    ? ObsDetailCodes.For(MediaChannel.Camera, ObsDetailCodes.PrivacySceneInactive)
+                    : ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Camera);
                 AssertTrue(policy.Status.Details.Contains(expected), $"configured={configured}: {expected}");
                 AssertEqual(0, policy.Policy.Allowlist.Targets.Count, "no target registered automatically");
             }
@@ -756,17 +772,19 @@ internal static class ObsVideoProviderTests
         {
             string code = (string)field.GetRawConstantValue()!;
             AssertTrue(
-                new[] { MediaChannel.Audio, MediaChannel.Video }.Any(channel => ProtectionStatusPresenter
+                new[] { MediaChannel.Audio, MediaChannel.Camera }.Any(channel => ProtectionStatusPresenter
                     .DescribeChannel(ProtectionState.Unknown, [code], channel).Note is not null),
                 $"{code} explained");
         }
 
         // Both channels report into one list.
-        string[] details = [ObsDetailCodes.MicrophonesMuted, ObsDetailCodes.TimedOut, ObsDetailCodes.PrivacySceneInactive];
+        string inactive = ObsDetailCodes.For(MediaChannel.Camera, ObsDetailCodes.PrivacySceneInactive);
+        string[] details =
+            [ObsDetailCodes.MicrophonesMuted, ObsDetailCodes.For(MediaChannel.Screen, ObsDetailCodes.SourceVisible), inactive];
         AssertEqual(
-            ProtectionStatusPresenter.DescribeObsDetail(ObsDetailCodes.PrivacySceneInactive),
-            ProtectionStatusPresenter.DescribeChannel(ProtectionState.AttentionRequired, details, MediaChannel.Video).Note,
-            "video shows its own detail");
+            ProtectionStatusPresenter.DescribeObsDetail(inactive),
+            ProtectionStatusPresenter.DescribeChannel(ProtectionState.AttentionRequired, details, MediaChannel.Camera).Note,
+            "the camera shows its own detail");
         AssertEqual(
             new ChannelStatus("오디오", ProtectionStatusPresenter.DescribeState(ProtectionState.Protected), null, OverlayTone.Protected),
             ProtectionStatusPresenter.DescribeChannel(
@@ -790,11 +808,10 @@ internal static class ObsVideoProviderTests
                 new ObsSettingsStore(SettingsPath).TrySave(
                     new ObsSettings { Port = port, PrivacyScene = Privacy, VideoMethod = method }),
                 "settings written");
+            var restore = new ObsRestoreStore(Path.Combine(_workspace.Root, "obs-restore.json"));
             Coordinator = new ProtectionProviderCoordinator(
-                [new ObsVideoProtectionProvider(
-                    new ObsSettingsStore(SettingsPath),
-                    Credentials,
-                    new ObsRestoreStore(Path.Combine(_workspace.Root, "obs-restore.json")))],
+                Targets.Select(target => new ObsVideoProtectionProvider(
+                    target.Channel, new ObsSettingsStore(SettingsPath), Credentials, restore)),
                 _status,
                 new NullLogger());
         }
@@ -817,21 +834,43 @@ internal static class ObsVideoProviderTests
 
         public void WriteSettings(string json) => File.WriteAllText(SettingsPath, json);
 
-        public Task SetAsync(bool enabled) =>
-            Coordinator.ApplyAsync(MediaChannel.Video, Target, enabled).AsTask();
+        /// <param name="only">Null changes camera and screen, as the shortcut does.</param>
+        public Task SetAsync(bool enabled, MediaChannel? only = null) =>
+            Task.WhenAll(Targets.Where(target => only is null || target.Channel == only).Select(target => Coordinator.ApplyAsync(target.Channel, target, enabled).AsTask()));
+
+        /// <summary>Whether something changed, which is the same for both here.</summary>
+        public async Task<bool> RecheckAsync()
+        {
+            bool camera = await Coordinator.RecheckChannelAsync(MediaChannel.Camera);
+            AssertEqual(camera, await Coordinator.RecheckChannelAsync(MediaChannel.Screen), "camera and screen");
+            return camera;
+        }
 
         public async Task RestartConnectionAsync(MockObsServer server)
         {
             server.KillConnection();
-            await Coordinator.RefreshChannelAsync(MediaChannel.Video);
+            await Coordinator.RefreshPictureAsync();
         }
 
         public void AssertVideo(ProtectionState state, string detail)
         {
+            AssertChannel(MediaChannel.Camera, state, detail);
+            AssertChannel(MediaChannel.Screen, state, detail);
+        }
+
+        public void AssertReported(string detail) => AssertTrue(_status.GetStatus().Details.Contains(detail), detail);
+
+        /// <param name="detail">Without the channel, which only some details carry.</param>
+        public void AssertChannel(MediaChannel channel, ProtectionState state, string detail)
+        {
             ProtectionStatus status = _status.GetStatus();
+            string[] accepted =
+            [
+                detail, ObsDetailCodes.For(channel, detail), $"{ProtectionProviderDetailCodes.GetName(channel)}_{detail}",
+            ];
             AssertTrue(
-                status.Video.State == state && status.Details.Contains(detail),
-                $"expected {state}/{detail}, got {status.Video.State}/{string.Join(',', status.Details)}");
+                status[channel].State == state && status.Details.Any(accepted.Contains),
+                $"{channel}: expected {state}/{detail}, got {status[channel].State}/{string.Join(',', status.Details)}");
         }
 
         public async ValueTask DisposeAsync()

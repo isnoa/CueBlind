@@ -1,9 +1,12 @@
 // CueBlind MV3 service worker: the only extension context that talks to the Native Messaging host.
 // Content scripts send minimal detection flags here; this worker validates sender/schema and forwards
-// only Contracts v1 request types to com.cueblind.native_host. No message content is logged.
+// only Contracts v2 request types to com.cueblind.native_host. No message content is logged.
 
+// The version of this code, the same as in manifest.json. When the files were replaced while Chrome was closed, Chrome
+// shows the new manifest but goes on with the old code, so chrome.runtime.getManifest() cannot tell the difference.
+const CODE_VERSION = "0.11.1";
 const NATIVE_HOST_NAME = "com.cueblind.native_host";
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const MAX_MESSAGE_BYTES = 16 * 1024;
 const REQUEST_TIMEOUT_MS = 7000;
 const PAGE_WATCH_FILES = ["detect.js", "page-watch.js"];
@@ -23,6 +26,8 @@ const PAGE_PORT_NAME = "cueblind.sensitive_page";
 
 const OUTBOUND_TYPES = new Set(["sensitive_context.detected", "protection.set", "protection.query"]);
 const INBOUND_TYPES = new Set(["protection.status", "protocol.error"]);
+const CHANNELS = ["camera", "screen", "audio"];
+const PROTECTION_SWITCHES = CHANNELS.map((channel) => `${channel}Protection`);
 const PROTECTION_STATES = new Set([
   "protected",
   "attention_required",
@@ -33,7 +38,7 @@ const PROTECTION_STATES = new Set([
 const ERROR_MESSAGES = Object.freeze({
   invalid_json: "Message is not valid JSON.",
   invalid_schema: "Message contains an unknown or invalid field.",
-  unsupported_protocol_version: "Unsupported schema version. Current version is 1.",
+  unsupported_protocol_version: "Unsupported schema version. Current version is 2.",
   unknown_message_type: "Message type is not allowed.",
   message_too_large: "Message exceeds the 16384-byte limit.",
   invalid_request_id: "Request ID is missing or invalid.",
@@ -191,7 +196,7 @@ function originOfUrl(url) {
   }
 }
 
-/** Browsers open host names that Contracts v1 does not accept, for example with an underscore. */
+/** Browsers open host names that Contracts v2 does not accept, for example with an underscore. */
 function reportableOrigin(origin) {
   return isValidOrigin(origin) ? origin : null;
 }
@@ -220,21 +225,14 @@ function evaluateConfidence(signals) {
   return signals.urlKeywordMatched ? "low" : "none";
 }
 
-function aggregateProtectionState(audio, video) {
-  if (audio === "protected" && video === "protected") {
+function aggregateProtectionState(...states) {
+  if (states.length > 0 && states.every((state) => state === "protected")) {
     return "protected";
   }
-  if (audio === "protected" || audio === "partially_protected"
-      || video === "protected" || video === "partially_protected") {
+  if (states.some((state) => state === "protected" || state === "partially_protected")) {
     return "partially_protected";
   }
-  if (audio === "unavailable" || video === "unavailable") {
-    return "unavailable";
-  }
-  if (audio === "attention_required" || video === "attention_required") {
-    return "attention_required";
-  }
-  return "unknown";
+  return ["unavailable", "attention_required"].find((state) => states.includes(state)) ?? "unknown";
 }
 
 function validateOutboundMessage(message) {
@@ -267,10 +265,9 @@ function validateOutboundMessage(message) {
     return message.confidence === evaluateConfidence(signals);
   }
 
-  return hasExactKeys(message, ["schemaVersion", "type", "requestId", "target", "audioProtection", "videoProtection", "source"])
+  return hasExactKeys(message, ["schemaVersion", "type", "requestId", "target", ...PROTECTION_SWITCHES, "source"])
     && isValidIdentifier(message.target)
-    && typeof message.audioProtection === "boolean"
-    && typeof message.videoProtection === "boolean"
+    && PROTECTION_SWITCHES.every((name) => typeof message[name] === "boolean")
     && message.source === "user_action";
 }
 
@@ -281,7 +278,7 @@ function validateInboundMessage(message, expectedRequestId) {
   }
 
   if (message.type === "protection.status") {
-    if (!hasExactKeys(message, ["schemaVersion", "type", "requestId", "overall", "audio", "video", "details"])
+    if (!hasExactKeys(message, ["schemaVersion", "type", "requestId", "overall", ...CHANNELS, "details"])
         || typeof message.requestId !== "string") {
       return { ok: false, error: "invalid_inbound_message" };
     }
@@ -289,14 +286,13 @@ function validateInboundMessage(message, expectedRequestId) {
       return { ok: false, error: "invalid_request_id" };
     }
     if (!PROTECTION_STATES.has(message.overall)
-        || !PROTECTION_STATES.has(message.audio)
-        || !PROTECTION_STATES.has(message.video)
+        || CHANNELS.some((channel) => !PROTECTION_STATES.has(message[channel]))
         || !Array.isArray(message.details)
         || message.details.length > 32
         || message.details.some((detail) => !isValidIdentifier(detail))) {
       return { ok: false, error: "invalid_inbound_message" };
     }
-    if (message.overall !== aggregateProtectionState(message.audio, message.video)) {
+    if (message.overall !== aggregateProtectionState(...CHANNELS.map((channel) => message[channel]))) {
       return { ok: false, error: "invalid_inbound_message" };
     }
     return { ok: true, message };
@@ -436,12 +432,12 @@ function watchForUpdate(checks) {
 
 /**
  * The setup of CueBlind replaces the files of this extension, but Chrome goes on with the old ones until the
- * extension is loaded again. Never while a sensitive page or the popup is open.
+ * extension is loaded again, even after a restart of Chrome. Never while a sensitive page or the popup is open.
  */
 async function reloadAfterUpdate() {
   try {
     const installed = await (await fetch(chrome.runtime.getURL("manifest.json"), { cache: "no-store" })).json();
-    if (installed.version !== chrome.runtime.getManifest().version
+    if (installed.version !== CODE_VERSION
         && (await chrome.runtime.getContexts({ contextTypes: ["POPUP"] })).length === 0
         && sensitivePages.size === 0 && reportedPages.size === 0 && !pendingRequest) {
       chrome.runtime.reload();
@@ -833,10 +829,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === "popup.set_protection") {
     if (!isExtensionPageSender(sender)
-        || !hasExactKeys(message, ["type", "target", "audioProtection", "videoProtection"])
+        || !hasExactKeys(message, ["type", "target", ...PROTECTION_SWITCHES])
         || !isValidIdentifier(message.target)
-        || typeof message.audioProtection !== "boolean"
-        || typeof message.videoProtection !== "boolean") {
+        || PROTECTION_SWITCHES.some((name) => typeof message[name] !== "boolean")) {
       sendResponse({ ok: false, error: "forbidden" });
       return false;
     }
@@ -845,8 +840,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       type: "protection.set",
       requestId: createRequestId(),
       target: message.target,
-      audioProtection: message.audioProtection,
-      videoProtection: message.videoProtection,
+      ...Object.fromEntries(PROTECTION_SWITCHES.map((name) => [name, message[name]])),
       source: "user_action",
     };
     sendNativeRequest(request).then(sendResponse);

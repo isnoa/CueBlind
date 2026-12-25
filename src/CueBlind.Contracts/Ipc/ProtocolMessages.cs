@@ -72,31 +72,36 @@ public sealed record ProtectionSetMessage : ProtocolMessage
 {
     public string Target { get; }
 
-    public bool AudioProtection { get; }
+    public bool CameraProtection { get; }
 
-    public bool VideoProtection { get; }
+    public bool ScreenProtection { get; }
+
+    public bool AudioProtection { get; }
 
     public ProtectionSetSource Source { get; }
 
     private ProtectionSetMessage(
         string requestId,
         string target,
+        bool cameraProtection,
+        bool screenProtection,
         bool audioProtection,
-        bool videoProtection,
         ProtectionSetSource source)
         : base(ProtocolConstants.CurrentSchemaVersion, MessageTypes.ProtectionSet, requestId)
     {
         Target = target;
+        CameraProtection = cameraProtection;
+        ScreenProtection = screenProtection;
         AudioProtection = audioProtection;
-        VideoProtection = videoProtection;
         Source = source;
     }
 
     public static ProtectionSetMessage Create(
         string requestId,
         string target,
+        bool cameraProtection,
+        bool screenProtection,
         bool audioProtection,
-        bool videoProtection,
         ProtectionSetSource source)
     {
         ContractGuard.ValidateRequestId(requestId);
@@ -106,10 +111,19 @@ public sealed record ProtectionSetMessage : ProtocolMessage
         return new ProtectionSetMessage(
             requestId,
             target,
+            cameraProtection,
+            screenProtection,
             audioProtection,
-            videoProtection,
             source);
     }
+
+    public bool IsRequested(MediaChannel channel) => channel switch
+    {
+        MediaChannel.Camera => CameraProtection,
+        MediaChannel.Screen => ScreenProtection,
+        MediaChannel.Audio => AudioProtection,
+        _ => throw new ArgumentOutOfRangeException(nameof(channel)),
+    };
 }
 
 /// <summary>Asks for the current status. It carries no payload and never changes policy or protection.</summary>
@@ -131,9 +145,11 @@ public sealed record ProtectionStatusMessage : ProtocolMessage
 {
     public ProtectionState Overall { get; }
 
-    public ProtectionState Audio { get; }
+    public ProtectionState Camera { get; }
 
-    public ProtectionState Video { get; }
+    public ProtectionState Screen { get; }
+
+    public ProtectionState Audio { get; }
 
     public IReadOnlyList<string> Details { get; }
 
@@ -141,8 +157,9 @@ public sealed record ProtectionStatusMessage : ProtocolMessage
         : base(ProtocolConstants.CurrentSchemaVersion, MessageTypes.ProtectionStatus, requestId)
     {
         Overall = status.Overall;
+        Camera = status.Camera.State;
+        Screen = status.Screen.State;
         Audio = status.Audio.State;
-        Video = status.Video.State;
         Details = status.Details;
     }
 
@@ -159,20 +176,22 @@ public sealed record ProtectionStatusMessage : ProtocolMessage
     internal static ProtectionStatusMessage FromWireStates(
         string requestId,
         ProtectionState overall,
+        ProtectionState camera,
+        ProtectionState screen,
         ProtectionState audio,
-        ProtectionState video,
         IEnumerable<string>? details = null)
     {
         ContractGuard.ValidateRequestId(requestId);
         ProtectionStatus status = ProtectionStatus.Create(
+            ToObservation(camera),
+            ToObservation(screen),
             ToObservation(audio),
-            ToObservation(video),
             details);
 
         if (status.Overall != overall)
         {
             throw new ContractValidationException(
-                "Overall protection state does not match the audio and video states.");
+                "Overall protection state does not match the states of the channels.");
         }
 
         return new ProtectionStatusMessage(requestId, status);

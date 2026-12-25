@@ -182,16 +182,14 @@ public static class HostProtocolLoop
 
     /// <summary>
     /// The status answered when the Agent is unreachable, unverified, timed out or otherwise did not answer.
-    /// Both channels are reported as unavailable because the host has no way to confirm any protection
+    /// Every channel is reported as unavailable because the host has no way to confirm any protection
     /// state on its own, and a state learned earlier is never repeated.
     /// </summary>
     internal static ProtectionStatusMessage CreateAgentUnavailableResponse(string requestId)
     {
-        ProtectionStatus status = ProtectionStatus.Create(
-            ProtectionObservation.Unconfirmed(ProtectionState.Unavailable),
-            ProtectionObservation.Unconfirmed(ProtectionState.Unavailable),
-            ["agent_unavailable"]);
-        return ProtectionStatusMessage.Create(requestId, status);
+        return ProtectionStatusMessage.Create(
+            requestId,
+            ProtectionStatus.CreateUnconfirmed(ProtectionState.Unavailable, "agent_unavailable"));
     }
 
     /// <summary>

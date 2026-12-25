@@ -1,3 +1,5 @@
+using CueBlind.Contracts.Protection;
+
 namespace CueBlind.Contracts.Policy;
 
 public enum ProtectionSetSource
@@ -10,91 +12,95 @@ public sealed record ProtectionPolicy
 {
     public ProtectionMode Mode { get; }
 
-    public bool AudioProtectionEnabled { get; }
+    public bool CameraProtectionEnabled { get; }
 
-    public bool VideoProtectionEnabled { get; }
+    public bool ScreenProtectionEnabled { get; }
+
+    public bool AudioProtectionEnabled { get; }
 
     public ProtectionAllowlist Allowlist { get; }
 
+    public bool IsAnyEnabled => CameraProtectionEnabled || ScreenProtectionEnabled || AudioProtectionEnabled;
+
     private ProtectionPolicy(
         ProtectionMode mode,
+        bool cameraProtectionEnabled,
+        bool screenProtectionEnabled,
         bool audioProtectionEnabled,
-        bool videoProtectionEnabled,
         ProtectionAllowlist allowlist)
     {
         Mode = mode;
+        CameraProtectionEnabled = cameraProtectionEnabled;
+        ScreenProtectionEnabled = screenProtectionEnabled;
         AudioProtectionEnabled = audioProtectionEnabled;
-        VideoProtectionEnabled = videoProtectionEnabled;
         Allowlist = allowlist;
     }
 
     public static ProtectionPolicy Create(
         ProtectionMode mode,
+        bool cameraProtectionEnabled,
+        bool screenProtectionEnabled,
         bool audioProtectionEnabled,
-        bool videoProtectionEnabled,
         ProtectionAllowlist allowlist)
     {
         ContractGuard.ValidateDefinedEnum(mode, nameof(mode));
         ArgumentNullException.ThrowIfNull(allowlist);
 
-        return new ProtectionPolicy(mode, audioProtectionEnabled, videoProtectionEnabled, allowlist);
+        return new ProtectionPolicy(
+            mode, cameraProtectionEnabled, screenProtectionEnabled, audioProtectionEnabled, allowlist);
     }
 
-    public ProtectionPolicy WithUserSelection(bool audioProtectionEnabled, bool videoProtectionEnabled)
+    public bool IsEnabled(MediaChannel channel) => channel switch
     {
-        return Create(Mode, audioProtectionEnabled, videoProtectionEnabled, Allowlist);
+        MediaChannel.Camera => CameraProtectionEnabled,
+        MediaChannel.Screen => ScreenProtectionEnabled,
+        MediaChannel.Audio => AudioProtectionEnabled,
+        _ => throw new ArgumentOutOfRangeException(nameof(channel)),
+    };
+
+    /// <summary>Changes one channel and keeps the others.</summary>
+    public ProtectionPolicy WithChannel(MediaChannel channel, bool enabled)
+    {
+        ContractGuard.ValidateDefinedEnum(channel, nameof(channel));
+        return Create(
+            Mode,
+            channel == MediaChannel.Camera ? enabled : CameraProtectionEnabled,
+            channel == MediaChannel.Screen ? enabled : ScreenProtectionEnabled,
+            channel == MediaChannel.Audio ? enabled : AudioProtectionEnabled,
+            Allowlist);
     }
+
+    public ProtectionPolicy WithMode(ProtectionMode mode) => Create(
+        mode, CameraProtectionEnabled, ScreenProtectionEnabled, AudioProtectionEnabled, Allowlist);
+
+    public ProtectionPolicy WithAllowlist(ProtectionAllowlist allowlist) => Create(
+        Mode, CameraProtectionEnabled, ScreenProtectionEnabled, AudioProtectionEnabled, allowlist);
 
     public PolicyDecision EvaluateSensitiveContext(SensitiveContextDetection detection, string targetId)
     {
         ArgumentNullException.ThrowIfNull(detection);
 
-        if (!Allowlist.Contains(targetId))
-        {
-            return new PolicyDecision(
-                Mode,
-                TargetAllowed: false,
-                AudioProtectionRequested: false,
-                VideoProtectionRequested: false,
-                RequiresUserAttention: true);
-        }
-
-        if (detection.Confidence == DetectionConfidence.None)
-        {
-            return new PolicyDecision(
-                Mode,
-                TargetAllowed: true,
-                AudioProtectionRequested: false,
-                VideoProtectionRequested: false,
-                RequiresUserAttention: false);
-        }
-
-        if (Mode == ProtectionMode.Manual)
-        {
-            return new PolicyDecision(
-                Mode,
-                TargetAllowed: true,
-                AudioProtectionRequested: false,
-                VideoProtectionRequested: false,
-                RequiresUserAttention: true);
-        }
-
-        bool anyEnabled = AudioProtectionEnabled || VideoProtectionEnabled;
+        bool allowed = Allowlist.Contains(targetId);
+        bool detected = detection.Confidence != DetectionConfidence.None;
+        bool requested = allowed && detected && Mode == ProtectionMode.Automatic;
         return new PolicyDecision(
             Mode,
-            TargetAllowed: true,
-            AudioProtectionRequested: AudioProtectionEnabled,
-            VideoProtectionRequested: VideoProtectionEnabled,
-            RequiresUserAttention: !anyEnabled);
+            TargetAllowed: allowed,
+            CameraProtectionRequested: requested && CameraProtectionEnabled,
+            ScreenProtectionRequested: requested && ScreenProtectionEnabled,
+            AudioProtectionRequested: requested && AudioProtectionEnabled,
+            RequiresUserAttention: !allowed || (detected && !(requested && IsAnyEnabled)));
     }
 }
 
 public sealed record PolicyDecision(
     ProtectionMode Mode,
     bool TargetAllowed,
+    bool CameraProtectionRequested,
+    bool ScreenProtectionRequested,
     bool AudioProtectionRequested,
-    bool VideoProtectionRequested,
     bool RequiresUserAttention)
 {
-    public bool AnyProtectionRequested => AudioProtectionRequested || VideoProtectionRequested;
+    public bool AnyProtectionRequested =>
+        CameraProtectionRequested || ScreenProtectionRequested || AudioProtectionRequested;
 }

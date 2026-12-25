@@ -3,6 +3,7 @@ using System.Windows.Input;
 using CueBlind.Agent.Services;
 using CueBlind.Agent.Settings;
 using CueBlind.Contracts.Policy;
+using CueBlind.Contracts.Protection;
 
 namespace CueBlind.Agent.UI;
 
@@ -41,7 +42,8 @@ public sealed class ControlSettingsViewModel : INotifyPropertyChanged
         SelectedPosition = Positions.First(choice => choice.Position == current.OverlayPosition);
         Monitors = GetMonitorChoices(monitors ?? DisplayMonitor.GetAll(), current.OverlayMonitor);
         SelectedMonitor = Monitors.First(choice => choice.Device == current.OverlayMonitor);
-        AutoProtectVideo = current.AutoProtectVideo;
+        AutoProtectCamera = current.AutoProtectCamera;
+        AutoProtectScreen = current.AutoProtectScreen;
         AutoProtectAudio = current.AutoProtectAudio;
         AutoRelease = current.AutoRelease;
         StartWithWindows = autoStart.IsEnabled;
@@ -71,7 +73,9 @@ public sealed class ControlSettingsViewModel : INotifyPropertyChanged
 
     public MonitorChoice SelectedMonitor { get; set; }
 
-    public bool AutoProtectVideo { get; set; }
+    public bool AutoProtectCamera { get; set; }
+
+    public bool AutoProtectScreen { get; set; }
 
     public bool AutoProtectAudio { get; set; }
 
@@ -118,37 +122,34 @@ public sealed class ControlSettingsViewModel : INotifyPropertyChanged
             return false;
         }
 
-        if (!_preferences.TrySave(new AgentPreferences
-            {
-                Hotkey = _hotkey,
-                OverlayPosition = SelectedPosition.Position,
-                OverlayMonitor = SelectedMonitor.Device,
-                AutoProtectVideo = AutoProtectVideo,
-                AutoProtectAudio = AutoProtectAudio,
-                AutoRelease = AutoRelease,
-            }))
+        var preferences = new AgentPreferences
+        {
+            Hotkey = _hotkey,
+            OverlayPosition = SelectedPosition.Position,
+            OverlayMonitor = SelectedMonitor.Device,
+            AutoProtectCamera = AutoProtectCamera,
+            AutoProtectScreen = AutoProtectScreen,
+            AutoProtectAudio = AutoProtectAudio,
+            AutoRelease = AutoRelease,
+        };
+        if (!_preferences.TrySave(preferences))
         {
             Notify("설정을 저장하지 못했습니다.");
             return false;
         }
 
-        bool automatic = AutoProtectVideo || AutoProtectAudio;
+        bool automatic = preferences.AutoProtectsAny;
         _policy.SetMode(automatic ? ProtectionMode.Automatic : ProtectionMode.Manual);
-        var missing = new List<string>();
-        foreach ((bool wanted, MediaChannelName channel) in new[]
-        {
-            (AutoProtectVideo, new MediaChannelName(Contracts.Protection.MediaChannel.Video, "영상")),
-            (AutoProtectAudio, new MediaChannelName(Contracts.Protection.MediaChannel.Audio, "오디오")),
-        })
-        {
-            if (wanted && _policy.Policy.Allowlist.Targets.All(target => target.Channel != channel.Channel))
-            {
-                missing.Add(channel.Name);
-            }
-        }
+        string[] missing =
+        [
+            .. Enum.GetValues<MediaChannel>()
+                .Where(channel => preferences.AutoProtects(channel)
+                    && _policy.Policy.Allowlist.Targets.All(target => target.Channel != channel))
+                .Select(ProtectionStatusPresenter.GetName),
+        ];
 
         string text = "저장했습니다.";
-        if (missing.Count > 0)
+        if (missing.Length > 0)
         {
             text += $" 주의: {string.Join("·", missing)} 보호를 먼저 'OBS 설정'에서 저장해야 합니다.";
         }
@@ -195,6 +196,4 @@ public sealed class ControlSettingsViewModel : INotifyPropertyChanged
         _message = message;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
     }
-
-    private sealed record MediaChannelName(Contracts.Protection.MediaChannel Channel, string Name);
 }

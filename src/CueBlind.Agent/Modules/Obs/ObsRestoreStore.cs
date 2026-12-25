@@ -2,15 +2,24 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CueBlind.Agent.Logging;
+using CueBlind.Contracts.Protection;
 
 namespace CueBlind.Agent.Modules.Obs;
 
-/// <summary>One scene item that CueBlind hid.</summary>
+/// <summary>One scene item that CueBlind hid for one channel. What hides for both has an entry for each.</summary>
 public sealed record ObsHiddenItem(
     [property: JsonPropertyName("container")] string Container,
     [property: JsonPropertyName("isGroup")] bool IsGroup,
     [property: JsonPropertyName("id")] int Id,
-    [property: JsonPropertyName("source")] string SourceName);
+    [property: JsonPropertyName("source")] string SourceName,
+    [property: JsonPropertyName("channel")] MediaChannel Channel)
+{
+    public bool IsSameItem(ObsHiddenItem other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return this with { Channel = other.Channel } == other;
+    }
+}
 
 /// <summary>What CueBlind changed in OBS and may undo. What the user changed is never part of it.</summary>
 public sealed record ObsRestoreRecord
@@ -21,6 +30,13 @@ public sealed record ObsRestoreRecord
     [JsonPropertyName("previousScene")]
     public string? PreviousScene { get; init; }
 
+    /// <summary>
+    /// For which of camera and screen protection is on, also when there was nothing to hide. The privacy scene ends
+    /// when none is left.
+    /// </summary>
+    [JsonPropertyName("channels")]
+    public IReadOnlyList<MediaChannel> Channels { get; init; } = [];
+
     [JsonPropertyName("hiddenItems")]
     public IReadOnlyList<ObsHiddenItem> HiddenItems { get; init; } = [];
 
@@ -28,7 +44,14 @@ public sealed record ObsRestoreRecord
     public IReadOnlyList<string> MutedInputs { get; init; } = [];
 
     [JsonIgnore]
-    public bool IsEmpty => PreviousScene is null && HiddenItems.Count == 0 && MutedInputs.Count == 0;
+    public bool IsEmpty =>
+        PreviousScene is null && Channels.Count == 0 && HiddenItems.Count == 0 && MutedInputs.Count == 0;
+
+    /// <summary>Whether turning off this channel would undo something.</summary>
+    public bool HasChanged(MediaChannel channel) => channel == MediaChannel.Audio
+        ? MutedInputs.Count > 0
+        : HiddenItems.Any(item => item.Channel == channel)
+            || (PreviousScene is not null && Channels.Contains(channel));
 }
 
 /// <summary>
@@ -44,12 +67,14 @@ public sealed class ObsRestoreStore
     {
         AllowDuplicateProperties = false,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        Converters = { new JsonStringEnumConverter<MediaChannel>(namingPolicy: null, allowIntegerValues: false) },
     };
 
     private readonly object _sync = new();
     private readonly string _path;
     private readonly ISafeAgentLogger? _logger;
     private ObsRestoreRecord _current;
+    private string? _privacyScene;
 
     public ObsRestoreStore(string path, ISafeAgentLogger? logger = null)
     {
@@ -57,7 +82,19 @@ public sealed class ObsRestoreStore
         _path = path;
         _logger = logger;
         _current = Load();
+        LastScene = _current.PreviousScene;
     }
+
+    /// <summary>
+    /// Held while the camera or the screen is hidden or shown, because both can need the same scene or source.
+    /// </summary>
+    public SemaphoreSlim PictureGate { get; } = new(1, 1);
+
+    /// <summary>
+    /// The scene from before the privacy scene. Also known after returning to it, but only until CueBlind is closed:
+    /// a scene from an earlier day would be a guess.
+    /// </summary>
+    public string? LastScene { get; private set; }
 
     public ObsRestoreRecord Current
     {
@@ -73,7 +110,51 @@ public sealed class ObsRestoreStore
     /// <summary>Another port is another OBS: a record for the previous one must not be used there.</summary>
     public void UsePort(int port)
     {
-        Update(record => record.Port == port ? record : new ObsRestoreRecord { Port = port });
+        lock (_sync)
+        {
+            if (_current.Port != port)
+            {
+                LastScene = null;
+                Update(_ => new ObsRestoreRecord { Port = port });
+            }
+        }
+    }
+
+    /// <summary>With another privacy scene the scene from before the former one no longer counts.</summary>
+    public void UsePrivacyScene(string scene)
+    {
+        lock (_sync)
+        {
+            if (_privacyScene is not null && _privacyScene != scene)
+            {
+                RememberScene(null);
+            }
+
+            _privacyScene = scene;
+        }
+    }
+
+    public void RememberScene(string? scene)
+    {
+        lock (_sync)
+        {
+            LastScene = scene;
+            Update(record => record.PreviousScene == scene
+                ? record
+                : record with { PreviousScene = scene });
+        }
+    }
+
+    public void SetProtected(MediaChannel channel, bool isProtected)
+    {
+        Update(record => record.Channels.Contains(channel) == isProtected
+            ? record
+            : record with
+            {
+                Channels = isProtected
+                    ? [.. record.Channels, channel]
+                    : [.. record.Channels.Where(other => other != channel)],
+            });
     }
 
     /// <summary>
@@ -113,6 +194,7 @@ public sealed class ObsRestoreStore
         lock (_sync)
         {
             _current = new ObsRestoreRecord { Port = _current.Port };
+            LastScene = null;
             return TryDeleteFile(_path);
         }
     }
@@ -164,7 +246,7 @@ public sealed class ObsRestoreStore
             }
 
             ObsRestoreRecord? loaded = JsonSerializer.Deserialize<ObsRestoreRecord>(File.ReadAllBytes(_path), Options);
-            return loaded is { HiddenItems: not null, MutedInputs: not null }
+            return loaded is { HiddenItems: not null, MutedInputs: not null, Channels: not null }
                 && loaded.HiddenItems.All(item => item is { Container: not null, SourceName: not null })
                 && loaded.MutedInputs.All(name => name is not null)
                     ? loaded

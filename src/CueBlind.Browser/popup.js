@@ -24,9 +24,9 @@ const STATE_TONES = Object.freeze({
 });
 
 const ERROR_LABELS = Object.freeze({
-  native_host_unavailable: "Native Host에 연결할 수 없습니다. 설치/등록과 실행 상태를 확인해 주세요.",
-  native_host_timeout: "Native Host 응답 시간이 초과되었습니다.",
-  native_host_disconnected: "Native Host 연결이 끊어졌습니다.",
+  native_host_unavailable: "CueBlind에 연결할 수 없습니다. CueBlind가 설치되어 있는지 확인해 주세요.",
+  native_host_timeout: "CueBlind가 제때 응답하지 않았습니다.",
+  native_host_disconnected: "CueBlind 연결이 끊어졌습니다.",
   request_in_flight: "이전 요청을 처리 중입니다.",
   invalid_request_id: "응답 검증에 실패했습니다.",
   invalid_inbound_message: "응답 검증에 실패했습니다.",
@@ -43,7 +43,7 @@ const ERROR_LABELS = Object.freeze({
 const PROTOCOL_ERROR_LABELS = Object.freeze({
   invalid_schema: "Agent가 요청을 거부했습니다. CueBlind 창의 'OBS 설정'에서 설정을 저장했는지 확인해 주세요.",
   invalid_json: "요청 형식이 올바르지 않습니다.",
-  unsupported_protocol_version: "지원하지 않는 프로토콜 버전입니다.",
+  unsupported_protocol_version: "CueBlind와 확장 프로그램의 버전이 다릅니다. chrome://extensions에서 CueBlind를 새로고침해 주세요.",
   unknown_message_type: "허용되지 않은 메시지 유형입니다.",
   message_too_large: "메시지 크기가 제한을 초과했습니다.",
   invalid_request_id: "요청 ID가 올바르지 않아 거부되었습니다.",
@@ -86,40 +86,61 @@ const DIAGNOSTIC_LABELS = Object.freeze({
 
 // One request can change only one channel, so each channel has its own target.
 const CHANNELS = Object.freeze([
+  Object.freeze({ key: "camera", name: "카메라", target: "obs_camera" }),
+  Object.freeze({ key: "screen", name: "화면", target: "obs_screen" }),
   Object.freeze({ key: "audio", name: "오디오", target: "obs_microphones" }),
-  Object.freeze({ key: "video", name: "영상", target: "obs_profile" }),
 ]);
-const AUDIO_SETUP_HINT = "오디오 보호를 쓰려면 CueBlind 창의 'OBS 설정'에서 '오디오 보호 사용'을 켜고 저장해 주세요.";
 
-// Only true right after an answer, so these are not shown for an expired one.
-const CONFIRMATION_LABELS = Object.freeze({
-  obs_microphones_muted: "말소리도 OBS로 나가지 않습니다. 마이크를 직접 쓰는 다른 앱은 보호되지 않습니다.",
-  obs_sources_hidden: "지금 장면의 카메라와 화면 캡처를 숨겼습니다. 카메라를 직접 쓰는 다른 앱은 보호되지 않습니다.",
-  obs_microphones_excluded: "막을 소리는 모두 음소거했습니다. 'OBS 설정'에서 체크를 뺀 소리는 계속 나갑니다.",
-  obs_sources_excluded: "막을 소스는 방송에 나오지 않습니다. 'OBS 설정'에서 체크를 뺀 소스는 계속 보입니다.",
-  obs_program_scene_verified: "카메라를 직접 쓰는 다른 앱은 보호되지 않습니다.",
-});
+// The Agent ends the details of camera and screen with the channel, for example "obs_source_visible:camera".
+function describePicture({ name, subject, topic, otherApps }) {
+  return {
+    confirmations: {
+      obs_sources_hidden: `지금 장면에 ${subject} 나오지 않습니다. ${otherApps}`,
+      obs_sources_excluded: `막을 ${topic} 방송에 나오지 않습니다. 'OBS 설정'에서 체크를 뺀 소스는 계속 보입니다.`,
+      obs_program_scene_verified: `지금 OBS는 보호 장면입니다. ${otherApps}`,
+    },
+    details: {
+      obs_sources_not_blocked: `지금 장면의 ${topic} 'OBS 설정'에서 체크를 빼서 방송에 그대로 나옵니다.`,
+      obs_nothing_visible: `지금 장면에 ${subject} 없지만 보호가 꺼져 있습니다. 다시 켜 주세요.`,
+      obs_privacy_scene_inactive: "OBS가 보호 장면이 아닙니다.",
+      obs_privacy_scene_shared: `${name === "카메라" ? "화면" : "카메라"} 보호가 켜져 있어 지금은 보호 장면입니다.`,
+      obs_privacy_scene_has_source: `보호 장면에 ${subject} 나오는 소스가 있습니다. OBS에서 빼거나 숨겨 주세요.`,
+      obs_privacy_scene_unverified_source: `보호 장면에 ${subject} 비칠 수 있는 소스가 있어 확인할 수 없습니다. 이미지·텍스트·색상 소스만 사용해 주세요.`,
+      obs_transition_in_progress: `장면 전환이 끝나기를 기다리고 있습니다. 그동안 ${subject} 방송에 보일 수 있습니다. 끝나면 다시 확인합니다.`,
+      obs_transition_override_unsupported: "OBS 장면의 전환 재정의를 '없음'으로 바꿔야 확인할 수 있습니다.",
+      obs_studio_mode_unsupported: "OBS 스튜디오 모드를 꺼야 확인할 수 있습니다.",
+      obs_source_visible: `지금 OBS 장면에 ${subject} 나올 수 있는 소스가 보입니다.`,
+      obs_sources_left_hidden: "CueBlind가 숨긴 기록이 없어 소스를 그대로 두었습니다. OBS 소스 목록에서 직접 표시해 주세요.",
+      obs_previous_scene_unknown: "돌아갈 장면을 알 수 없습니다. OBS에서 직접 장면을 바꿔 주세요.",
+    },
+  };
+}
 
-// Shown with the channel they belong to; the common ones can come from both.
-const CHANNEL_DETAIL_LABELS = Object.freeze({
-  audio: Object.freeze({
-    audio_protection_not_configured: AUDIO_SETUP_HINT,
-    obs_microphone_live: "OBS에 음소거되지 않은 마이크가 있습니다.",
-    obs_microphone_not_found: "OBS에 음소거할 마이크가 없습니다.",
-    obs_microphones_left_muted: "CueBlind가 음소거한 기록이 없어 마이크를 그대로 두었습니다. OBS에서 직접 음소거를 풀어 주세요.",
+// Confirmations are only true right after an answer, so these are not shown for an expired one.
+const CHANNEL_LABELS = Object.freeze({
+  camera: describePicture({
+    name: "카메라",
+    subject: "카메라가",
+    topic: "카메라는",
+    otherApps: "카메라를 직접 쓰는 다른 앱은 보호되지 않습니다.",
   }),
-  video: Object.freeze({
-    video_protection_not_configured: "영상 보호를 쓰려면 CueBlind 창의 'OBS 설정'에서 보호 방식을 고르고 저장해 주세요.",
-    obs_privacy_scene_inactive: "OBS가 보호 장면이 아닙니다.",
-    obs_privacy_scene_has_camera: "보호 장면에 카메라가 있습니다. OBS에서 카메라를 빼거나 숨겨 주세요.",
-    obs_privacy_scene_unverified_source: "보호 장면에 카메라가 비칠 수 있는 소스가 있어 확인할 수 없습니다. 이미지·텍스트·색상 소스만 사용해 주세요.",
-    obs_transition_in_progress: "장면 전환이 끝나기를 기다리고 있습니다. 그동안 카메라가 방송에 보일 수 있습니다. 끝나면 다시 확인합니다.",
-    obs_transition_override_unsupported: "OBS 장면의 전환 재정의를 '없음'으로 바꿔야 확인할 수 있습니다.",
-    obs_studio_mode_unsupported: "OBS 스튜디오 모드를 꺼야 확인할 수 있습니다.",
-    obs_source_visible: "지금 OBS 장면에 카메라나 화면이 나올 수 있는 소스가 보입니다.",
-    obs_sources_left_hidden: "CueBlind가 숨긴 기록이 없어 소스를 그대로 두었습니다. OBS 소스 목록에서 직접 표시해 주세요.",
-    obs_previous_scene_unknown: "돌아갈 장면을 알 수 없습니다. OBS에서 직접 장면을 바꿔 주세요.",
+  screen: describePicture({
+    name: "화면",
+    subject: "화면이",
+    topic: "화면은",
+    otherApps: "화면을 직접 공유하는 다른 앱은 보호되지 않습니다.",
   }),
+  audio: {
+    confirmations: {
+      obs_microphones_muted: "말소리도 OBS로 나가지 않습니다. 마이크를 직접 쓰는 다른 앱은 보호되지 않습니다.",
+      obs_microphones_excluded: "막을 소리는 모두 음소거했습니다. 'OBS 설정'에서 체크를 뺀 소리는 계속 나갑니다.",
+    },
+    details: {
+      obs_microphone_live: "OBS에 음소거되지 않은 마이크가 있습니다.",
+      obs_microphone_not_found: "OBS에 음소거할 마이크가 없습니다.",
+      obs_microphones_left_muted: "CueBlind가 음소거한 기록이 없어 마이크를 그대로 두었습니다. OBS에서 직접 음소거를 풀어 주세요.",
+    },
+  },
 });
 const COMMON_DETAIL_LABELS = Object.freeze({
   obs_not_reachable: "OBS에 연결할 수 없습니다. OBS가 실행 중인지, WebSocket 서버가 켜져 있는지 확인한 뒤 원하는 보호를 켜 주세요.",
@@ -133,8 +154,6 @@ const COMMON_DETAIL_LABELS = Object.freeze({
   obs_authentication_disabled: "OBS의 WebSocket 서버 설정에서 인증을 켜 주세요.",
   obs_version_unsupported: "지원하지 않는 OBS WebSocket 버전입니다.",
   obs_settings_invalid: "OBS 설정 파일이 올바르지 않습니다. CueBlind 창의 'OBS 설정'에서 다시 저장해 주세요.",
-  obs_no_source_selected: "막을 캠이나 화면을 하나 이상 체크해 주세요.",
-  obs_no_microphone_selected: "막을 소리를 하나 이상 체크해 주세요.",
   obs_protection_active: "보호를 끈 뒤 'OBS 설정'을 다시 저장해 주세요.",
   obs_settings_save_failed: "OBS 설정을 저장하거나 지우지 못했습니다.",
   obs_credential_store_failed: "Windows 자격 증명 관리자를 사용할 수 없습니다.",
@@ -145,24 +164,19 @@ const PROVIDER_LABEL = "CueBlind가 보호 상태를 확인하지 못했습니�
 // Explained by the channel state or the message.
 const EXPLAINED_DETAILS = Object.freeze([
   "agent_unavailable",
-  "audio_protection_disabled_by_user",
-  "video_protection_disabled_by_user",
+  ...CHANNELS.map(({ key }) => `${key}_protection_disabled_by_user`),
 ]);
 
 const connectionElement = document.getElementById("connection");
 const overallElement = document.getElementById("overall");
-const stateElements = Object.freeze({
-  audio: document.getElementById("audio"),
-  video: document.getElementById("video"),
-});
-const noteElements = Object.freeze({
-  audio: document.getElementById("audio-note"),
-  video: document.getElementById("video-note"),
-});
-const choices = Object.freeze({
-  audio: document.getElementById("audio-choice"),
-  video: document.getElementById("video-choice"),
-});
+function findElements(suffix) {
+  return Object.freeze(Object.fromEntries(
+    CHANNELS.map(({ key }) => [key, document.getElementById(`${key}${suffix}`)]),
+  ));
+}
+const stateElements = findElements("");
+const noteElements = findElements("-note");
+const choices = findElements("-choice");
 const noticeElement = document.getElementById("notice");
 const messageElement = document.getElementById("message");
 const diagnosticElement = document.getElementById("diagnostic");
@@ -185,6 +199,11 @@ function hasDetail(response, detail) {
 
 function isDisabledByUser(response, channel) {
   return response[channel] === "attention_required" && hasDetail(response, `${channel}_protection_disabled_by_user`);
+}
+
+/** Protection is on, but the user excluded everything of this channel that the scene shows. */
+function isLeftOut(response, channel) {
+  return response[channel] === "attention_required" && hasDetail(response, `obs_sources_not_blocked:${channel}`);
 }
 
 function errorLabel(code) {
@@ -226,17 +245,23 @@ function describeResponse(response, stale = false) {
 }
 
 function describeDetails(details, stale) {
-  const lines = { audio: [], video: [], common: [] };
+  const lines = { common: [] };
+  CHANNELS.forEach(({ key }) => { lines[key] = []; });
   let providerFailed = false;
   let explained = false;
   for (const detail of Array.isArray(details) ? details : []) {
-    const channel = CHANNELS.find(({ key }) => CHANNEL_DETAIL_LABELS[key][detail])?.key;
-    if (CONFIRMATION_LABELS[detail]) {
+    const [code, channel = "audio"] = detail.split(":");
+    const labels = CHANNELS.some(({ key }) => key === channel) ? CHANNEL_LABELS[channel] : null;
+    const setup = CHANNELS.find(({ key }) => detail === `${key}_protection_not_configured`);
+    if (labels?.confirmations[code]) {
       if (!stale) {
-        lines[detail.startsWith("obs_microphones_") ? "audio" : "video"].push(CONFIRMATION_LABELS[detail]);
+        lines[channel].push(labels.confirmations[code]);
       }
-    } else if (channel) {
-      lines[channel].push(CHANNEL_DETAIL_LABELS[channel][detail]);
+    } else if (labels?.details[code]) {
+      lines[channel].push(labels.details[code]);
+      explained = true;
+    } else if (setup) {
+      lines[setup.key].push(`${setup.name} 보호를 쓰려면 CueBlind 창의 'OBS 설정'에서 '${setup.name} 보호'를 켜고 저장해 주세요.`);
       explained = true;
     } else if (COMMON_DETAIL_LABELS[detail]) {
       lines.common.push(COMMON_DETAIL_LABELS[detail]);
@@ -318,7 +343,9 @@ function renderResponse(response, ageMs) {
   }
   const lines = describeDetails(response.details, stale);
   for (const { key } of CHANNELS) {
-    const [text, tone] = isDisabledByUser(response, key) ? ["꺼짐", "off"] : describeState(response[key], stale);
+    const [text, tone] = isDisabledByUser(response, key)
+      ? ["꺼짐", "off"]
+      : isLeftOut(response, key) ? ["막지 않음", "off"] : describeState(response[key], stale);
     renderChannel(key, text, tone, lines[key].join("\n"));
   }
   const allOff = CHANNELS.every(({ key }) => isDisabledByUser(response, key));
@@ -332,7 +359,7 @@ function setChoice(key, enabled) {
   choices[key].checked = enabled === true;
 }
 
-/** A switch is on only for a protected channel, so one click always requests what the user sees missing. */
+/** A switch is on only for a protected channel or one without anything to block, so one click always requests what the user sees missing. */
 function syncChoices(response) {
   if (response?.type !== "protection.status") {
     return;
@@ -343,7 +370,7 @@ function syncChoices(response) {
     if (requested.has(key) || state === "unknown") {
       continue;
     }
-    const enabled = state === "protected" || state === "partially_protected";
+    const enabled = state === "protected" || state === "partially_protected" || isLeftOut(response, key);
     setChoice(key, hasDetail(response, "agent_unavailable") ? null : enabled);
   }
 }
@@ -431,8 +458,9 @@ async function applyRequested() {
     const result = await sendRuntimeMessage({
       type: "popup.set_protection",
       target,
+      cameraProtection: key === "camera" && enabled,
+      screenProtection: key === "screen" && enabled,
       audioProtection: key === "audio" && enabled,
-      videoProtection: key === "video" && enabled,
     });
     if (requested.get(key) !== enabled) {
       continue; // Switched again while waiting: only the last choice counts.
@@ -472,7 +500,7 @@ async function refreshWatchChoice() {
   watchChoice.checked = granted;
   watchChoice.dataset.tone = granted ? "on" : "off";
   watchNoteElement.textContent = granted
-    ? "영상과 오디오 중 하나만 막으려면 CueBlind 창의 '단축키·자동 보호'에서 고르세요."
+    ? "자동으로 막을 것은 CueBlind 창의 '단축키·자동 보호'에서 고를 수 있습니다."
     : "켜면 Chrome이 모든 사이트 접근을 허용할지 묻습니다. 로그인·카드 입력칸이 있는지만 확인하고 입력 내용은 읽지 않습니다.";
 }
 

@@ -2,7 +2,7 @@ namespace CueBlind.Contracts.Ipc;
 
 public static class ProtocolConstants
 {
-    public const int CurrentSchemaVersion = 1;
+    public const int CurrentSchemaVersion = 2;
 
     public const int MaxMessageSizeBytes = 16 * 1024;
 

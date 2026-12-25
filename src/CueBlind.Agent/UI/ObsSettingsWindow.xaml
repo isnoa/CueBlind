@@ -121,12 +121,12 @@
 
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
-                        <TextBlock Style="{StaticResource Title}" Text="영상 보호" />
+                        <TextBlock Style="{StaticResource Title}" Text="카메라와 화면을 막는 방법" />
                         <RadioButton x:Name="HideSourcesButton"
                                      Margin="0,12,0,0"
                                      IsEnabled="{Binding IsIdle}"
                                      IsChecked="{Binding HideSources}"
-                                     Content="지금 장면에서 캠과 화면 숨기기" />
+                                     Content="지금 장면에서 해당 소스만 숨기기" />
                         <TextBlock Margin="28,4,0,0"
                                    Style="{StaticResource Hint}"
                                    Text="장면은 그대로 두고, 보호를 끄면 CueBlind가 숨긴 것만 다시 표시합니다. 소스에 '숨김 화면전환'을 따로 설정했다면 그동안은 보일 수 있습니다."
@@ -138,22 +138,60 @@
                                      Content="보호 장면으로 바꾸기" />
                         <StackPanel Margin="28,4,0,0" Visibility="{Binding SwitchScene, Converter={StaticResource ShowIf}}">
                             <TextBlock Style="{StaticResource Hint}"
-                                       Text="OBS에서 고른 장면 전환 효과가 그대로 적용됩니다. 전환이 끝날 때까지는 카메라가 방송에 보일 수 있고, 끝난 뒤에 '보호 중'으로 표시합니다. 바로 가리려면 OBS의 장면 전환을 '자르기'로 바꾸세요." />
+                                       Text="카메라와 화면이 함께 가려지고, 둘 다 꺼야 원래 장면으로 돌아갑니다. OBS에서 고른 장면 전환 효과가 그대로 적용됩니다. 전환이 끝날 때까지는 원래 장면이 방송에 보일 수 있고, 끝난 뒤에 '보호 중'으로 표시합니다. 바로 가리려면 OBS의 장면 전환을 '자르기'로 바꾸세요." />
                             <Label Margin="0,10,0,0" Target="{Binding ElementName=SceneBox}" Content="보호 장면 (카메라와 화면이 없는 장면)" />
                             <ComboBox x:Name="SceneBox"
                                       IsEnabled="{Binding CanChooseScene}"
                                       ItemsSource="{Binding Scenes}"
                                       SelectedItem="{Binding SelectedScene}" />
                         </StackPanel>
+                    </StackPanel>
+                </Border>
 
-                        <Border Style="{StaticResource Divider}" />
-                        <StackPanel IsEnabled="{Binding IsIdle}">
-                            <TextBlock FontWeight="SemiBold" Text="막을 캠과 화면" />
-                            <TextBlock Margin="0,4,0,0" Style="{StaticResource Hint}" Text="{Binding VideoSourcesHint}" />
-                            <ItemsControl x:Name="VideoSourcesBox"
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <CheckBox x:Name="CameraBox"
+                                  Style="{StaticResource Switch}"
+                                  AutomationProperties.Name="카메라 보호 사용"
+                                  IsEnabled="{Binding IsIdle}"
+                                  IsChecked="{Binding ProtectCamera}">
+                            <TextBlock Style="{StaticResource Title}" Text="카메라 보호" />
+                        </CheckBox>
+                        <TextBlock Margin="0,6,0,0"
+                                   Style="{StaticResource Hint}"
+                                   Text="OBS에 비디오 캡처 장치로 추가한 카메라를 막습니다." />
+                        <StackPanel IsEnabled="{Binding IsIdle}" Visibility="{Binding ProtectCamera, Converter={StaticResource ShowIf}}">
+                            <Border Style="{StaticResource Divider}" />
+                            <TextBlock FontWeight="SemiBold" Text="막을 카메라" />
+                            <TextBlock Margin="0,4,0,0" Style="{StaticResource Hint}" Text="{Binding SourcesHint}" />
+                            <ItemsControl x:Name="CameraSourcesBox"
                                           Style="{StaticResource SourceList}"
-                                          AutomationProperties.Name="막을 캠과 화면"
-                                          ItemsSource="{Binding VideoSources}" />
+                                          AutomationProperties.Name="막을 카메라"
+                                          ItemsSource="{Binding CameraSources}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <CheckBox x:Name="ScreenBox"
+                                  Style="{StaticResource Switch}"
+                                  AutomationProperties.Name="화면 보호 사용"
+                                  IsEnabled="{Binding IsIdle}"
+                                  IsChecked="{Binding ProtectScreen}">
+                            <TextBlock Style="{StaticResource Title}" Text="화면 보호" />
+                        </CheckBox>
+                        <TextBlock Margin="0,6,0,0"
+                                   Style="{StaticResource Hint}"
+                                   Text="화면·창·게임 캡처와 브라우저·미디어 소스를 막습니다. 웹페이지로 넣은 카메라도 여기에 나옵니다." />
+                        <StackPanel IsEnabled="{Binding IsIdle}" Visibility="{Binding ProtectScreen, Converter={StaticResource ShowIf}}">
+                            <Border Style="{StaticResource Divider}" />
+                            <TextBlock FontWeight="SemiBold" Text="막을 화면" />
+                            <TextBlock Margin="0,4,0,0" Style="{StaticResource Hint}" Text="{Binding SourcesHint}" />
+                            <ItemsControl x:Name="ScreenSourcesBox"
+                                          Style="{StaticResource SourceList}"
+                                          AutomationProperties.Name="막을 화면"
+                                          ItemsSource="{Binding ScreenSources}" />
                         </StackPanel>
                     </StackPanel>
                 </Border>

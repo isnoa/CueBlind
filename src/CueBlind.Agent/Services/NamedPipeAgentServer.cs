@@ -638,9 +638,7 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
             return ProtocolErrorMessage.Create(set.RequestId, ProtocolErrorCode.InvalidSchema);
         }
 
-        bool channelMismatch = (target.Channel == MediaChannel.Audio && set.VideoProtection)
-            || (target.Channel == MediaChannel.Video && set.AudioProtection);
-        if (channelMismatch)
+        if (Enum.GetValues<MediaChannel>().Any(channel => channel != target.Channel && set.IsRequested(channel)))
         {
             _logger.Warning(SafeLogEvents.PipeRequestChannelMismatch);
             return ProtocolErrorMessage.Create(set.RequestId, ProtocolErrorCode.InvalidSchema);
@@ -652,9 +650,7 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
             return ProtocolErrorMessage.Create(set.RequestId, ProtocolErrorCode.InvalidSchema);
         }
 
-        bool targetEnabled = target.Channel == MediaChannel.Audio
-            ? set.AudioProtection
-            : set.VideoProtection;
+        bool targetEnabled = set.IsRequested(target.Channel);
         if (_control is null)
         {
             _policyService.SetChannelSelection(target.Channel, targetEnabled);
@@ -676,31 +672,20 @@ public sealed class NamedPipeAgentServer : IDisposable, IAsyncDisposable
     private ProtectionStatusMessage CreateAnswer(string requestId, ProtectionStatus status)
     {
         ProtectionPolicy policy = _policyService.Policy;
-        bool audioOff = !policy.AudioProtectionEnabled && status.Audio.State == ProtectionState.AttentionRequired;
-        bool videoOff = !policy.VideoProtectionEnabled && status.Video.State == ProtectionState.AttentionRequired;
-        var details = new List<string>();
-        foreach (string detail in status.Details)
-        {
-            bool isOff = detail == ObsDetailCodes.MicrophoneLive ? audioOff : videoOff;
-            if (!isOff || !ObsDetailCodes.IsNormalWhileOff(detail))
-            {
-                details.Add(detail);
-            }
-        }
-
-        if (audioOff)
-        {
-            details.Add(ProtectionProviderDetailCodes.AudioDisabledByUser);
-        }
-
-        if (videoOff)
-        {
-            details.Add(ProtectionProviderDetailCodes.VideoDisabledByUser);
-        }
-
+        MediaChannel[] off =
+        [
+            .. Enum.GetValues<MediaChannel>().Where(channel =>
+                !policy.IsEnabled(channel) && status[channel].State == ProtectionState.AttentionRequired),
+        ];
+        IEnumerable<string> details = status.Details
+            .Where(detail => !ObsDetailCodes.IsNormalWhileOff(detail)
+                || ObsDetailCodes.Split(detail).Channel is not { } channel
+                || !off.Contains(channel))
+            .Concat(off.Select(ProtectionProviderDetailCodes.DisabledByUser))
+            .Distinct(StringComparer.Ordinal);
         return ProtectionStatusMessage.Create(
             requestId,
-            ProtectionStatus.Create(status.Audio, status.Video, details.Distinct(StringComparer.Ordinal)));
+            ProtectionStatus.Create(status.Camera, status.Screen, status.Audio, details));
     }
 
     private bool IsClientCurrentUser(NamedPipeServerStream pipe)

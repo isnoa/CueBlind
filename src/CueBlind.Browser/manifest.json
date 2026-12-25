@@ -2,9 +2,9 @@
   "manifest_version": 3,
   "minimum_chrome_version": "119",
   "name": "CueBlind",
-  "version": "0.10.0",
+  "version": "0.11.1",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtEq+0nK1+JB47phLz8ZiH2EwgnDYF0d7TJJOHhThD4QGkSqAX3hCc1TkW5uu3FZSazf/KeXfYavgHWKo8U2XJzhNDtME6gZ/yQ0ERYih3/7ElpKZnTFDIHjTjAs1UjCN7yduno/n1Rqh33dmuRZXI6btWg5eaIcrKEkVfg4ESxdHLsWbKXSbSjWUooSAHuEJmNKtSaOeEKqFsbbGKv7uY7gUeQDtWaR5lYZ2w/zv6plaWFWLNfCFi161i2bDiDAUDPTJk2V1HmmBbh5ptiROrKLy3Bhlp/x10TJwWXE+G+D/btUfIWgMtTXoY2GdsTH99HQlrrQ7wGzqXlOAMBNZxwIDAQAB",
-  "description": "방송 중 로그인·가입·결제 페이지가 열리면 OBS의 캠, 화면, 마이크를 막아 입력 단서가 나가지 않게 합니다. PC에 설치한 CueBlind와 함께 씁니다.",
+  "description": "방송 중 로그인·가입·결제 페이지가 열리면 OBS의 카메라, 화면, 마이크를 막아 입력 단서가 나가지 않게 합니다. PC에 설치한 CueBlind와 함께 씁니다.",
   "homepage_url": "https://github.com/isnoa/CueBlind",
   "icons": {
     "16": "icons/16.png",
@@ -13,7 +13,7 @@
     "128": "icons/128.png"
   },
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "service-worker.js"
   },
   "action": {
     "default_icon": {

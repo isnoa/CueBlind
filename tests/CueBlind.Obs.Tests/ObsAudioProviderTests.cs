@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using CueBlind.Agent.Modules.Obs;
+using CueBlind.Agent.Providers;
 using CueBlind.Agent.Services;
 using CueBlind.Agent.Settings;
 using CueBlind.Agent.UI;
@@ -35,7 +36,7 @@ internal static class ObsAudioProviderTests
         AssertTrue(!model.MuteMicrophones, "never preselected");
         await model.SaveAsync(MockObsServer.Password);
         AssertTrue(!host.Policy.Policy.Allowlist.Contains(ObsSetupService.AudioTargetId), "no audio target");
-        AssertAudio(host, ProtectionState.Unavailable, UnavailableProtectionStatusProvider.AudioNotConfiguredDetail);
+        AssertAudio(host, ProtectionState.Unavailable, ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Audio));
 
         model.MuteMicrophones = true;
         await model.SaveAsync("");
@@ -45,7 +46,7 @@ internal static class ObsAudioProviderTests
             "the user sees what will be muted");
         AssertTrue(Muted(server).Length == 0 && !host.Policy.Policy.AudioProtectionEnabled, "saving mutes nothing");
         AssertAudio(host, ProtectionState.AttentionRequired, ObsDetailCodes.MicrophoneLive);
-        AssertEqual(2, new SettingsStore(host.SettingsPath).Load().Settings.Allowlist.Targets.Count, "both targets persisted");
+        AssertEqual(3, new SettingsStore(host.SettingsPath).Load().Settings.Allowlist.Targets.Count, "all targets persisted");
         AssertTrue(new ObsSettingsViewModel(host.Setup).MuteMicrophones, "saved choice shown");
 
         await host.SetAudioAsync(true);
@@ -62,7 +63,7 @@ internal static class ObsAudioProviderTests
             !host.Policy.Policy.Allowlist.Contains(ObsSetupService.AudioTargetId)
                 && !host.Policy.Policy.AudioProtectionEnabled,
             "audio target removed");
-        AssertAudio(host, ProtectionState.Unavailable, UnavailableProtectionStatusProvider.AudioNotConfiguredDetail);
+        AssertAudio(host, ProtectionState.Unavailable, ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Audio));
     }
 
     private static async Task Audio_MutesEveryMicrophoneAndRestores()
@@ -222,7 +223,7 @@ internal static class ObsAudioProviderTests
         {
             await host.Setup.RemoveAsync();
             AssertEqual(0, host.Policy.Policy.Allowlist.Targets.Count, "both targets removed");
-            AssertAudio(host, ProtectionState.Unavailable, UnavailableProtectionStatusProvider.AudioNotConfiguredDetail);
+            AssertAudio(host, ProtectionState.Unavailable, ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Audio));
         }
 
         AssertEqual("Mic,Webcam", string.Join(',', Muted(server)), "removing the settings never opens the microphone");

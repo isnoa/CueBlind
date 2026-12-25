@@ -123,11 +123,16 @@
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
                         <TextBlock Style="{StaticResource Title}" Text="로그인·가입·결제 페이지에 들어가면" />
-                        <CheckBox x:Name="AutoVideoBox"
+                        <CheckBox x:Name="AutoCameraBox"
                                   Margin="0,12,0,0"
                                   Style="{StaticResource Switch}"
-                                  IsChecked="{Binding AutoProtectVideo}"
-                                  Content="영상 보호를 자동으로 켜기" />
+                                  IsChecked="{Binding AutoProtectCamera}"
+                                  Content="카메라 보호를 자동으로 켜기" />
+                        <CheckBox x:Name="AutoScreenBox"
+                                  Margin="0,10,0,0"
+                                  Style="{StaticResource Switch}"
+                                  IsChecked="{Binding AutoProtectScreen}"
+                                  Content="화면 보호를 자동으로 켜기" />
                         <CheckBox x:Name="AutoAudioBox"
                                   Margin="0,10,0,0"
                                   Style="{StaticResource Switch}"
@@ -140,7 +145,7 @@
                                   Content="페이지를 벗어나면 원래대로 되돌리기" />
                         <TextBlock Margin="0,12,0,0"
                                    Style="{StaticResource Hint}"
-                                   Text="직접 켜거나 끈 보호는 자동으로 바꾸지 않습니다. 영상과 오디오를 둘 다 끄면 막지 않고 알려 주기만 합니다." />
+                                   Text="직접 켜거나 끈 보호는 자동으로 바꾸지 않습니다. 셋 다 끄면 막지 않고 알려 주기만 합니다." />
                     </StackPanel>
                 </Border>
 

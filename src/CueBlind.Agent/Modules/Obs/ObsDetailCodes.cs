@@ -1,11 +1,17 @@
+using CueBlind.Agent.Providers;
+using CueBlind.Contracts.Protection;
+
 namespace CueBlind.Agent.Modules.Obs;
 
-/// <summary>Fixed status details. They never contain scene or input names, passwords or text from OBS.</summary>
+/// <summary>
+/// Fixed status details. They never contain scene or input names, passwords or text from OBS. What only concerns the
+/// camera or only the screen ends with the channel, for example "obs_sources_hidden:camera".
+/// </summary>
 public static class ObsDetailCodes
 {
     public const string ProgramSceneVerified = "obs_program_scene_verified";
     public const string PrivacySceneInactive = "obs_privacy_scene_inactive";
-    public const string PrivacySceneHasCamera = "obs_privacy_scene_has_camera";
+    public const string PrivacySceneHasSource = "obs_privacy_scene_has_source";
     public const string PrivacySceneUnverified = "obs_privacy_scene_unverified_source";
     public const string TransitionInProgress = "obs_transition_in_progress";
     public const string TransitionOverrideUnsupported = "obs_transition_override_unsupported";
@@ -31,7 +37,17 @@ public static class ObsDetailCodes
 
     /// <summary>Protected, but a source that the user excluded can still be seen.</summary>
     public const string SourcesExcluded = "obs_sources_excluded";
+
+    /// <summary>The scene shows nothing of this channel but what the user excluded, so nothing is kept back.</summary>
+    public const string SourcesNotBlocked = "obs_sources_not_blocked";
+
+    /// <summary>Protection is off, but the scene shows nothing of this channel anyway.</summary>
+    public const string NothingVisible = "obs_nothing_visible";
+
+    /// <summary>The other one of camera and screen keeps the privacy scene on the air.</summary>
+    public const string PrivacySceneShared = "obs_privacy_scene_shared";
     public const string NoSourceSelected = "obs_no_source_selected";
+    public const string NothingSelected = "obs_nothing_selected";
     public const string MicrophonesMuted = "obs_microphones_muted";
     public const string MicrophoneLive = "obs_microphone_live";
     public const string MicrophoneNotFound = "obs_microphone_not_found";
@@ -44,8 +60,37 @@ public static class ObsDetailCodes
     /// <summary>A changed setting would make it impossible to undo what is hidden or muted now.</summary>
     public const string ProtectionActive = "obs_protection_active";
 
-    /// <summary>Only says that OBS sends the camera or microphone, which is normal while protection is off.</summary>
-    public static bool IsNormalWhileOff(string detail) => detail is MicrophoneLive or SourceVisible or PrivacySceneInactive;
+    public static string For(MediaChannel channel, string code) =>
+        $"{code}:{ProtectionProviderDetailCodes.GetName(channel)}";
+
+    /// <summary>The code, and the channel it is about, or null when it can be about every channel.</summary>
+    public static (string Code, MediaChannel? Channel) Split(string detail)
+    {
+        ArgumentNullException.ThrowIfNull(detail);
+        foreach (MediaChannel channel in Enum.GetValues<MediaChannel>())
+        {
+            string suffix = ":" + ProtectionProviderDetailCodes.GetName(channel);
+            if (detail.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                return (detail[..^suffix.Length], channel);
+            }
+        }
+
+        return (detail, detail is MicrophonesMuted or MicrophoneLive or MicrophoneNotFound or MicrophonesExcluded
+            or MicrophonesLeftMuted ? MediaChannel.Audio : null);
+    }
+
+    /// <summary>Only says that OBS sends the camera, screen or microphone, which is normal while protection is off.</summary>
+    public static bool IsNormalWhileOff(string detail) => Split(detail).Code
+        is MicrophoneLive or SourceVisible or SourcesNotBlocked or NothingVisible or PrivacySceneInactive or PrivacySceneShared;
+
+    /// <summary>Protection is on, but the user excluded everything that it could keep back here.</summary>
+    public static bool IsLeftOut(ProtectionStatus status, MediaChannel channel)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        return status[channel].State == ProtectionState.AttentionRequired
+            && status.Details.Contains(For(channel, SourcesNotBlocked), StringComparer.Ordinal);
+    }
 
     public static string FromFailure(ObsFailure failure)
     {

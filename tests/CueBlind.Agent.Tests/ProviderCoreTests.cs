@@ -52,7 +52,7 @@ internal static class ProviderCoreTests
     private static async Task ProviderCoordinator_AudioAndVideoInitializeIndependently()
     {
         var audio = new FakeChannelProvider(MediaChannel.Audio, "fake_audio");
-        var video = new FakeChannelProvider(MediaChannel.Video, "fake_video");
+        var video = new FakeChannelProvider(MediaChannel.Camera, "fake_video");
         audio.QueryHandler = _ => ValueTask.FromResult(
             ProtectionChannelObservation.Unknown("audio_ready"));
         video.QueryHandler = _ => ValueTask.FromResult(
@@ -71,8 +71,8 @@ internal static class ProviderCoreTests
 
         ProtectionStatus status = composite.GetStatus();
         AssertEqual(ProtectionState.Unknown, status.Audio.State, "audio status");
-        AssertEqual(ProtectionState.Unknown, status.Video.State, "video status");
-        AssertEqual(ProtectionState.Unknown, status.Overall, "aggregate status");
+        AssertEqual(ProtectionState.Unknown, status.Camera.State, "video status");
+        AssertEqual(ProtectionState.Unavailable, status.Overall, "the screen is not set up");
         AssertTrue(status.Details.Contains("audio_ready"), "audio detail present");
         AssertTrue(status.Details.Contains("video_ready"), "video detail present");
     }
@@ -84,7 +84,7 @@ internal static class ProviderCoreTests
             InitializeHandler = (_, _) => ValueTask.FromResult(
                 ProtectionProviderInitResult.Failed("fake_init_failure")),
         };
-        var video = new FakeChannelProvider(MediaChannel.Video, "fake_video");
+        var video = new FakeChannelProvider(MediaChannel.Camera, "fake_video");
         video.QueryHandler = _ => ValueTask.FromResult(
             ProtectionChannelObservation.Unknown("video_ready"));
 
@@ -101,7 +101,7 @@ internal static class ProviderCoreTests
 
         ProtectionStatus status = composite.GetStatus();
         AssertEqual(ProtectionState.Unavailable, status.Audio.State, "failed channel unavailable");
-        AssertEqual(ProtectionState.Unknown, status.Video.State, "other channel unchanged");
+        AssertEqual(ProtectionState.Unknown, status.Camera.State, "other channel unchanged");
         AssertEqual(ProtectionState.Unavailable, status.Overall, "aggregate includes unavailable channel");
         AssertTrue(
             status.Details.Contains(ProtectionProviderDetailCodes.InitializationFailed),
@@ -112,7 +112,7 @@ internal static class ProviderCoreTests
     private static async Task ProviderCoordinator_StartStopDisposeLifecycle()
     {
         var audio = new FakeChannelProvider(MediaChannel.Audio, "fake_audio");
-        var video = new FakeChannelProvider(MediaChannel.Video, "fake_video");
+        var video = new FakeChannelProvider(MediaChannel.Camera, "fake_video");
         var composite = new CompositeProtectionStatusProvider();
         var coordinator = CreateCoordinator(composite, audio, video);
 
@@ -123,7 +123,7 @@ internal static class ProviderCoreTests
         AssertEqual(1, video.StopCalls, "video stopped once");
         ProtectionStatus stopped = composite.GetStatus();
         AssertEqual(ProtectionState.Unavailable, stopped.Audio.State, "audio unavailable after stop");
-        AssertEqual(ProtectionState.Unavailable, stopped.Video.State, "video unavailable after stop");
+        AssertEqual(ProtectionState.Unavailable, stopped.Camera.State, "video unavailable after stop");
         AssertTrue(
             stopped.Details.Contains(ProtectionProviderDetailCodes.Stopped),
             "stopped detail present");
@@ -524,7 +524,7 @@ internal static class ProviderCoreTests
         int audioApplied = 0;
         int videoApplied = 0;
         var audio = new FakeChannelProvider(MediaChannel.Audio, "fake_audio");
-        var video = new FakeChannelProvider(MediaChannel.Video, "fake_video");
+        var video = new FakeChannelProvider(MediaChannel.Camera, "fake_video");
 
         audio.ApplyHandler = (_, _) =>
         {
@@ -554,26 +554,29 @@ internal static class ProviderCoreTests
         await using var coordinator = CreateCoordinator(composite, audio, video);
         await coordinator.StartAsync().WaitAsync(WaitLimit);
         ProtectionTarget audioTarget = CreateTarget(MediaChannel.Audio, "audio_target");
-        ProtectionTarget videoTarget = CreateTarget(MediaChannel.Video, "video_target");
+        ProtectionTarget videoTarget = CreateTarget(MediaChannel.Camera, "video_target");
 
         await coordinator.ApplyAsync(MediaChannel.Audio, audioTarget, enableProtection: true)
             .AsTask()
             .WaitAsync(WaitLimit);
-        await coordinator.ApplyAsync(MediaChannel.Video, videoTarget, enableProtection: true)
+        await coordinator.ApplyAsync(MediaChannel.Camera, videoTarget, enableProtection: true)
             .AsTask()
             .WaitAsync(WaitLimit);
         ProtectionStatus both = composite.GetStatus();
-        AssertEqual(ProtectionState.Protected, both.Overall, "both channels protected");
+        AssertTrue(
+            both is { Audio.State: ProtectionState.Protected, Camera.State: ProtectionState.Protected },
+            "both channels protected");
+        AssertEqual(ProtectionState.PartiallyProtected, both.Overall, "the screen is not");
 
         ProtectionStatus videoFailed = await coordinator
-            .ApplyAsync(MediaChannel.Video, videoTarget, enableProtection: true)
+            .ApplyAsync(MediaChannel.Camera, videoTarget, enableProtection: true)
             .AsTask()
             .WaitAsync(WaitLimit);
 
         AssertEqual(1, audio.ApplyCalls, "audio apply not invoked again");
         AssertEqual(ProtectionState.Protected, videoFailed.Audio.State, "audio stays protected");
         AssertEqual(ProtectionConfirmation.Confirmed, videoFailed.Audio.Confirmation, "audio status remains confirmed");
-        AssertEqual(ProtectionState.Unavailable, videoFailed.Video.State, "video failed closed");
+        AssertEqual(ProtectionState.Unavailable, videoFailed.Camera.State, "video failed closed");
         AssertTrue(
             videoFailed.Details.Contains(ProtectionProviderDetailCodes.ApplyFailed),
             "video failure detail present");
@@ -588,15 +591,15 @@ internal static class ProviderCoreTests
 
         AssertEqual(ProtectionState.Unavailable, status.Overall, "default overall unavailable");
         AssertEqual(ProtectionState.Unavailable, status.Audio.State, "default audio unavailable");
-        AssertEqual(ProtectionState.Unavailable, status.Video.State, "default video unavailable");
+        AssertEqual(ProtectionState.Unavailable, status.Camera.State, "default video unavailable");
         AssertEqual(ProtectionConfirmation.Unconfirmed, status.Audio.Confirmation, "default audio unconfirmed");
-        AssertEqual(ProtectionConfirmation.Unconfirmed, status.Video.Confirmation, "default video unconfirmed");
-        AssertEqual(2, status.Details.Count, "both not-configured details present");
+        AssertEqual(ProtectionConfirmation.Unconfirmed, status.Camera.Confirmation, "default video unconfirmed");
+        AssertEqual(3, status.Details.Count, "all not-configured details present");
         AssertTrue(
-            status.Details.Contains(UnavailableProtectionStatusProvider.AudioNotConfiguredDetail),
+            status.Details.Contains(ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Audio)),
             "audio not configured detail");
         AssertTrue(
-            status.Details.Contains(UnavailableProtectionStatusProvider.VideoNotConfiguredDetail),
+            status.Details.Contains(ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Camera)),
             "video not configured detail");
 
         await using var coordinator = CreateCoordinator(composite);
@@ -926,7 +929,7 @@ internal static class ProviderCoreTests
         };
 
         int videoApplied = 0;
-        var video = new FakeChannelProvider(MediaChannel.Video, "fake_video");
+        var video = new FakeChannelProvider(MediaChannel.Camera, "fake_video");
         video.ApplyHandler = (_, _) =>
         {
             Volatile.Write(ref videoApplied, 1);
@@ -944,7 +947,7 @@ internal static class ProviderCoreTests
             options: ShortTimeouts());
         await coordinator.StartAsync().WaitAsync(WaitLimit);
         ProtectionTarget audioTarget = CreateTarget(MediaChannel.Audio, "audio_target");
-        ProtectionTarget videoTarget = CreateTarget(MediaChannel.Video, "video_target");
+        ProtectionTarget videoTarget = CreateTarget(MediaChannel.Camera, "video_target");
 
         Task<ProtectionStatus> audioApply = coordinator
             .ApplyAsync(MediaChannel.Audio, audioTarget, enableProtection: true)
@@ -952,10 +955,10 @@ internal static class ProviderCoreTests
         await audioStarted.Task.WaitAsync(WaitLimit);
 
         ProtectionStatus videoStatus = await coordinator
-            .ApplyAsync(MediaChannel.Video, videoTarget, enableProtection: true)
+            .ApplyAsync(MediaChannel.Camera, videoTarget, enableProtection: true)
             .AsTask()
             .WaitAsync(WaitLimit);
-        AssertEqual(ProtectionState.Protected, videoStatus.Video.State, "video apply completes while audio is pending");
+        AssertEqual(ProtectionState.Protected, videoStatus.Camera.State, "video apply completes while audio is pending");
         AssertEqual(ProtectionState.Unknown, videoStatus.Audio.State, "audio remains verification pending");
 
         ProtectionStatus timedOut = await audioApply.WaitAsync(WaitLimit);
@@ -963,7 +966,7 @@ internal static class ProviderCoreTests
         AssertTrue(
             timedOut.Details.Contains(ProtectionProviderDetailCodes.OperationTimedOut),
             "audio timeout detail present");
-        AssertEqual(ProtectionState.Protected, timedOut.Video.State, "video protected state is preserved");
+        AssertEqual(ProtectionState.Protected, timedOut.Camera.State, "video protected state is preserved");
         AssertEqual(ProtectionState.PartiallyProtected, timedOut.Overall, "overall reflects partial channel status");
         AssertEqual(1, audio.ApplyCalls, "audio apply attempted once");
         AssertEqual(1, video.ApplyCalls, "video apply attempted once");
@@ -971,7 +974,7 @@ internal static class ProviderCoreTests
         releaseAudio.TrySetResult();
         await audioReturned.Task.WaitAsync(WaitLimit);
         ProtectionStatus final = composite.GetStatus();
-        AssertEqual(ProtectionState.Protected, final.Video.State, "late audio result cannot change video");
+        AssertEqual(ProtectionState.Protected, final.Camera.State, "late audio result cannot change video");
         AssertEqual(ProtectionState.Unavailable, final.Audio.State, "late audio result cannot restore protected");
     }
 
@@ -1187,7 +1190,7 @@ internal static class ProviderCoreTests
             InitializeHandler = (_, _) => ValueTask.FromResult(
                 ProtectionProviderInitResult.Failed("host_init_failure")),
         };
-        var healthyVideo = new FakeChannelProvider(MediaChannel.Video, "host_video");
+        var healthyVideo = new FakeChannelProvider(MediaChannel.Camera, "host_video");
         healthyVideo.QueryHandler = _ => ValueTask.FromResult(
             ProtectionChannelObservation.Unknown("host_video_ready"));
 
@@ -1214,7 +1217,7 @@ internal static class ProviderCoreTests
             AssertTrue(
                 policy.Status.Details.Contains(ProtectionProviderDetailCodes.InitializationFailed),
                 "host status includes initialization failure detail");
-            AssertEqual(ProtectionState.Unknown, policy.Status.Video.State, "healthy video channel remains available");
+            AssertEqual(ProtectionState.Unknown, policy.Status.Camera.State, "healthy video channel remains available");
             AssertTrue(policy.Status.Details.Contains("host_video_ready"), "healthy video detail visible");
             AssertEqual(1, failingAudio.InitializeCalls, "failed provider attempted once");
             AssertEqual(0, failingAudio.StartCalls, "failed provider not started");
@@ -1228,7 +1231,7 @@ internal static class ProviderCoreTests
         AssertTrue(policy is not null, "policy service observed");
         IPolicyExecutionService stoppedPolicy = policy!;
         AssertEqual(ProtectionState.Unavailable, stoppedPolicy.Status.Audio.State, "audio invalidated after host stop");
-        AssertEqual(ProtectionState.Unavailable, stoppedPolicy.Status.Video.State, "video invalidated after host stop");
+        AssertEqual(ProtectionState.Unavailable, stoppedPolicy.Status.Camera.State, "video invalidated after host stop");
         AssertTrue(
             stoppedPolicy.Status.Details.Contains(ProtectionProviderDetailCodes.Stopped),
             "host stop snapshot exposes stopped detail");
@@ -1262,7 +1265,7 @@ internal static class ProviderCoreTests
         foreach (var (name, query, detail) in cases)
         {
             var audio = new FakeChannelProvider(MediaChannel.Audio, "fake_audio");
-            var video = new FakeChannelProvider(MediaChannel.Video, "fake_video");
+            var video = new FakeChannelProvider(MediaChannel.Camera, "fake_video");
             audio.QueryHandler = _ => ValueTask.FromResult(Verified);
             video.QueryHandler = _ => ValueTask.FromResult(Verified);
             var composite = new CompositeProtectionStatusProvider();
@@ -1279,7 +1282,7 @@ internal static class ProviderCoreTests
             ProtectionStatus status = composite.GetStatus();
             AssertEqual(ProtectionState.Unavailable, status.Audio.State, $"{name}: protected dropped");
             AssertTrue(status.Details.Contains(detail), $"{name}: detail present");
-            AssertEqual(ProtectionState.Protected, status.Video.State, $"{name}: other channel unaffected");
+            AssertEqual(ProtectionState.Protected, status.Camera.State, $"{name}: other channel unaffected");
             AssertEqual(0, audio.ApplyCalls, $"{name}: recheck never applies");
         }
 
@@ -1365,7 +1368,7 @@ internal static class ProviderCoreTests
 
         audio.QueryHandler = _ => ValueTask.FromResult(Verified);
         AssertTrue(!await coordinator.RecheckChannelAsync(MediaChannel.Audio), "unprotected channel skipped");
-        AssertTrue(!await coordinator.RecheckChannelAsync(MediaChannel.Video), "missing provider skipped");
+        AssertTrue(!await coordinator.RecheckChannelAsync(MediaChannel.Camera), "missing provider skipped");
         AssertEqual(1, audio.QueryCalls, "only the startup query ran");
         AssertEqual(ProtectionState.Unknown, composite.GetStatus().Audio.State, "recheck never upgrades a channel");
     }

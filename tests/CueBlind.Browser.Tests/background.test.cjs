@@ -7,7 +7,7 @@ const vm = require("vm");
 
 const backgroundPath = process.argv[2];
 if (!backgroundPath) {
-  console.error("background.js path is required");
+  console.error("service-worker.js path is required");
   process.exit(2);
 }
 const source = fs.readFileSync(backgroundPath, "utf8");
@@ -34,7 +34,7 @@ function createHarness() {
   const registered = new Map();
   const permissionListeners = [];
   const access = { granted: false };
-  const files = { version: "1.0.0", popupOpen: false, reloads: 0 };
+  const files = { version: JSON.parse(readScript("manifest.json")).version, popupOpen: false, reloads: 0 };
   let activeTabs = [{ id: 7, url: "https://example.com/login" }];
 
   function createPort() {
@@ -83,7 +83,7 @@ function createHarness() {
       onInstalled: { addListener(fn) { permissionListeners.push(fn); } },
       onStartup: { addListener() {} },
       getURL: (name) => `chrome-extension://${EXTENSION_ID}/${name}`,
-      getManifest: () => ({ version: "1.0.0" }),
+      getManifest: () => ({ version: files.version }),
       async getContexts() { return files.popupOpen ? [{}] : []; },
       reload() { files.reloads += 1; },
       connectNative(name) {
@@ -239,12 +239,13 @@ function lastDiagnostic(h) {
 
 function validStatus(requestId) {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     type: "protection.status",
     requestId,
     overall: "unavailable",
+    camera: "unavailable",
+    screen: "unavailable",
     audio: "unavailable",
-    video: "unavailable",
     details: ["agent_unavailable"],
   };
 }
@@ -252,7 +253,7 @@ function validStatus(requestId) {
 async function testProtectionSetFlowAndDuplicateConnection() {
   const h = createHarness();
   const first = h.dispatch(
-    { type: "popup.set_protection", target: "obs_profile", audioProtection: true, videoProtection: false },
+    { type: "popup.set_protection", target: "obs_camera", cameraProtection: false, screenProtection: false, audioProtection: true },
     popupSender);
 
   assert.deepStrictEqual(h.connectCalls, ["com.cueblind.native_host"]);
@@ -261,18 +262,19 @@ async function testProtectionSetFlowAndDuplicateConnection() {
   const request = port.posted[0];
   assert.deepStrictEqual(
     Object.keys(request).sort(),
-    ["audioProtection", "requestId", "schemaVersion", "source", "target", "type", "videoProtection"]);
-  assert.strictEqual(request.schemaVersion, 1);
+    ["audioProtection", "cameraProtection", "requestId", "schemaVersion", "screenProtection", "source", "target", "type"]);
+  assert.strictEqual(request.schemaVersion, 2);
   assert.strictEqual(request.type, "protection.set");
-  assert.strictEqual(request.target, "obs_profile");
+  assert.strictEqual(request.target, "obs_camera");
   assert.strictEqual(request.audioProtection, true);
-  assert.strictEqual(request.videoProtection, false);
+  assert.strictEqual(request.cameraProtection, false);
+  assert.strictEqual(request.screenProtection, false);
   assert.strictEqual(request.source, "user_action");
   assert.match(request.requestId, /^[A-Za-z0-9_-]{1,64}$/);
   assert.strictEqual(lastDiagnostic(h), "native_request_sent", "request-sent diagnostic is published");
 
   const busy = await h.dispatch(
-    { type: "popup.set_protection", target: "obs_profile", audioProtection: false, videoProtection: true },
+    { type: "popup.set_protection", target: "obs_camera", cameraProtection: true, screenProtection: false, audioProtection: false },
     popupSender);
   assertJsonEqual(busy, { ok: false, error: "request_in_flight" });
   assert.strictEqual(h.connectCalls.length, 1, "no second Native Messaging connection while pending");
@@ -286,7 +288,7 @@ async function testProtectionSetFlowAndDuplicateConnection() {
   assert.strictEqual(lastDiagnostic(h), "native_response_received", "response-received diagnostic is published");
 
   const second = h.dispatch(
-    { type: "popup.set_protection", target: "obs_profile", audioProtection: false, videoProtection: true },
+    { type: "popup.set_protection", target: "obs_camera", cameraProtection: true, screenProtection: false, audioProtection: false },
     popupSender);
   assert.strictEqual(h.connectCalls.length, 1, "existing connection is reused");
   assert.strictEqual(port.posted.length, 2);
@@ -387,68 +389,56 @@ async function testProtectionStatusAggregateValidation() {
   const h = createHarness();
   const api = h.context.CueBlindBackground;
   const states = ["protected", "attention_required", "partially_protected", "unavailable", "unknown"];
-  const aggregate = (audio, video) => {
-    if (audio === "protected" && video === "protected") {
+  const aggregate = (...channels) => {
+    const has = (...wanted) => channels.some((state) => wanted.includes(state));
+    if (!channels.some((state) => state !== "protected")) {
       return "protected";
     }
-    if (audio === "protected" || audio === "partially_protected"
-        || video === "protected" || video === "partially_protected") {
+    if (has("protected", "partially_protected")) {
       return "partially_protected";
     }
-    if (audio === "unavailable" || video === "unavailable") {
-      return "unavailable";
-    }
-    if (audio === "attention_required" || video === "attention_required") {
-      return "attention_required";
-    }
-    return "unknown";
+    return ["unavailable", "attention_required"].find((state) => has(state)) ?? "unknown";
   };
 
-  for (const audio of states) {
-    for (const video of states) {
-      const overall = aggregate(audio, video);
-      assert.strictEqual(
-        api.validateInboundMessage({
-          schemaVersion: 1,
-          type: "protection.status",
-          requestId: "req-1",
-          overall,
-          audio,
-          video,
-          details: [],
-        }, "req-1").ok,
-        true,
-        `accepted ${audio}/${video} -> ${overall}`);
-      for (const mismatch of states.filter((state) => state !== overall)) {
-        assert.strictEqual(
-          api.validateInboundMessage({
-            schemaVersion: 1,
-            type: "protection.status",
-            requestId: "req-1",
-            overall: mismatch,
-            audio,
-            video,
-            details: [],
-          }, "req-1").ok,
-          false,
-          `rejected ${audio}/${video} with overall ${mismatch}`);
+  for (const camera of states) {
+    for (const screen of states) {
+      for (const audio of states) {
+        const overall = aggregate(camera, screen, audio);
+        for (const claimed of states) {
+          assert.strictEqual(
+            api.validateInboundMessage({
+              schemaVersion: 2, type: "protection.status", requestId: "req-1",
+              overall: claimed, camera, screen, audio, details: [],
+            }, "req-1").ok,
+            claimed === overall,
+            `${camera}/${screen}/${audio} as ${claimed}`);
+        }
       }
     }
   }
 
+  // The message of the version before, which knew only video.
+  assert.strictEqual(
+    api.validateInboundMessage({
+      schemaVersion: 1, type: "protection.status", requestId: "req-1",
+      overall: "protected", audio: "protected", video: "protected", details: [],
+    }, "req-1").ok,
+    false);
+
   const h2 = createHarness();
   const resultPromise = h2.dispatch(
-    { type: "popup.set_protection", target: "obs_profile", audioProtection: true, videoProtection: false },
+    { type: "popup.set_protection", target: "obs_camera", cameraProtection: false, screenProtection: false, audioProtection: true },
     popupSender);
   const port = h2.lastPort;
   const request = port.posted[0];
   port.emitMessage({
-    schemaVersion: 1,
+    schemaVersion: 2,
     type: "protection.status",
     requestId: request.requestId,
     overall: "protected",
+    camera: "unavailable",
+    screen: "unavailable",
     audio: "unavailable",
-    video: "unavailable",
     details: [],
   });
   assertJsonEqual(await resultPromise, { ok: false, error: "invalid_inbound_message" });
@@ -463,17 +453,18 @@ async function testProtectionStatusAggregateValidation() {
 async function testInboundValidationRequestIdAndReconnectPolicy() {
   const h = createHarness();
   const first = h.dispatch(
-    { type: "popup.set_protection", target: "obs_profile", audioProtection: true, videoProtection: false },
+    { type: "popup.set_protection", target: "obs_camera", cameraProtection: false, screenProtection: false, audioProtection: true },
     popupSender);
   const firstPort = h.lastPort;
   const request = firstPort.posted[0];
   firstPort.emitMessage({
-    schemaVersion: 1,
+    schemaVersion: 2,
     type: "protection.status",
     requestId: "wrong-request-id",
     overall: "protected",
+    camera: "unavailable",
+    screen: "unavailable",
     audio: "protected",
-    video: "unavailable",
     details: [],
   });
   const mismatch = await first;
@@ -482,7 +473,7 @@ async function testInboundValidationRequestIdAndReconnectPolicy() {
   assert.strictEqual(firstPort.disconnected, true, "mismatched response discards the connection");
 
   const second = h.dispatch(
-    { type: "popup.set_protection", target: "obs_profile", audioProtection: true, videoProtection: false },
+    { type: "popup.set_protection", target: "obs_camera", cameraProtection: false, screenProtection: false, audioProtection: true },
     popupSender);
   assert.strictEqual(h.connectCalls.length, 2, "next user request creates one new connection");
   const secondPort = h.lastPort;
@@ -495,7 +486,7 @@ async function testInboundValidationRequestIdAndReconnectPolicy() {
     && entry.state.connection === "disconnected" && entry.state.error === "native_host_unavailable"));
 
   const third = h.dispatch(
-    { type: "popup.set_protection", target: "obs_profile", audioProtection: true, videoProtection: false },
+    { type: "popup.set_protection", target: "obs_camera", cameraProtection: false, screenProtection: false, audioProtection: true },
     popupSender);
   assert.strictEqual(h.connectCalls.length, 3);
   h.lastPort.emitMessage(validStatus(h.lastPort.posted[0].requestId));
@@ -535,27 +526,27 @@ function testAllowedMessageDirectionAndContractsShape() {
   assert.ok(api, "test hook is available");
 
   assert.strictEqual(api.validateOutboundMessage({
-    schemaVersion: 1,
+    schemaVersion: 2,
     type: "protection.status",
     requestId: "req-1",
     overall: "unavailable",
+    camera: "unavailable",
+    screen: "unavailable",
     audio: "unavailable",
-    video: "unavailable",
     details: [],
   }), false, "response type cannot be sent to Native Host");
 
   assert.strictEqual(api.validateOutboundMessage({
-    schemaVersion: 1,
+    schemaVersion: 2,
     type: "protection.set",
     requestId: "req-1",
-    target: "obs_profile",
-    audioProtection: true,
-    videoProtection: false,
+    target: "obs_camera",
+    cameraProtection: false, screenProtection: false, audioProtection: true,
     source: "automatic_mode",
   }), false, "automatic source is not allowed from popup");
 
   assert.strictEqual(api.validateInboundMessage({
-    schemaVersion: 1,
+    schemaVersion: 2,
     type: "protocol.error",
     requestId: "req-1",
     code: "invalid_schema",
@@ -670,17 +661,25 @@ function testContentScriptSendsMinimalDetectionAndFailure() {
   });
 }
 
-const status = (audio, video, overall, details = []) => ({ type: "protection.status", overall, audio, video, details });
+// Most tests show the same for camera and screen.
+const CHANNEL_PAIR = ["camera", "screen"];
+const PICTURE_DETAILS = [
+  "obs_program_scene_verified", "obs_privacy_scene_inactive", "obs_transition_in_progress", "obs_sources_excluded",
+];
+const status = (audio, video, overall, details = []) => ({
+  type: "protection.status", overall, camera: video, screen: video, audio, details: details.flatMap((detail) =>
+    PICTURE_DETAILS.includes(detail) ? CHANNEL_PAIR.map((channel) => `${detail}:${channel}`) : [detail]),
+});
 const PROTECTED = status("protected", "protected", "protected", ["obs_microphones_muted", "obs_program_scene_verified"]);
 const popupState = (extra) => ({
   connection: "connected", response: null, error: null, notice: null, diagnostic: null, responseAgeMs: null, ...extra,
 });
 const setRequests = (popup) => popup.sent.filter(({ type }) => type === "popup.set_protection");
 const audioRequest = (enabled) => ({
-  type: "popup.set_protection", target: "obs_microphones", audioProtection: enabled, videoProtection: false,
+  type: "popup.set_protection", target: "obs_microphones", cameraProtection: false, screenProtection: false, audioProtection: enabled,
 });
-const videoRequest = (enabled) => ({
-  type: "popup.set_protection", target: "obs_profile", audioProtection: false, videoProtection: enabled,
+const cameraRequest = (enabled) => ({
+  type: "popup.set_protection", target: "obs_camera", cameraProtection: enabled, screenProtection: false, audioProtection: false,
 });
 
 function createPopup(initialState) {
@@ -781,7 +780,7 @@ async function testPopupShowsUserDisabledChannel() {
     response: status("attention_required", "protected", "partially_protected", ["audio_protection_disabled_by_user"]),
   });
   assert.strictEqual(popup.elements.audio.textContent, "꺼짐");
-  assert.strictEqual(popup.elements.video.textContent, "보호 중 (확인됨)");
+  assert.strictEqual(popup.elements.camera.textContent, "보호 중 (확인됨)");
   assert.strictEqual(popup.elements.overall.textContent, "부분 보호");
   assert.strictEqual(switchOf(popup, "audio"), false);
 
@@ -789,7 +788,7 @@ async function testPopupShowsUserDisabledChannel() {
   popup.push(popupState({
     responseAgeMs: 0,
     response: status("attention_required", "attention_required", "attention_required",
-      ["audio_protection_disabled_by_user", "video_protection_disabled_by_user"]),
+      ["audio_protection_disabled_by_user", "camera_protection_disabled_by_user", "screen_protection_disabled_by_user"]),
   }));
   assert.strictEqual(popup.elements.overall.textContent, "보호 꺼짐");
   assert.strictEqual(popup.elements.message.textContent, "");
@@ -799,7 +798,7 @@ async function testPopupDoesNotShowStaleProtection() {
   const staleLabel = "마지막 확인 시 보호 중 · 현재 확인 안 됨";
   const assertStale = (popup) => {
     assert.strictEqual(popup.elements.overall.textContent, "현재 확인 안 됨");
-    for (const id of ["audio", "video"]) {
+    for (const id of ["camera", "screen", "audio"]) {
       assert.strictEqual(popup.elements[id].textContent, staleLabel);
       assert.notStrictEqual(popup.elements[`${id}-choice`].dataset.tone, "ok", "the switch is not green");
       assert.notStrictEqual(popup.elements[id].dataset.tone, "ok", "not coloured as protected");
@@ -840,9 +839,9 @@ async function testPopupDoesNotShowStaleProtection() {
 
 async function testPopupSwitchFollowsKnownState() {
   const switchFor = async (video, details = []) =>
-    switchOf(await openPopup({ response: status("unavailable", video, "unavailable", details), responseAgeMs: 0 }), "video");
+    switchOf(await openPopup({ response: status("unavailable", video, "unavailable", details), responseAgeMs: 0 }), "camera");
   assert.strictEqual(await switchFor("protected"), true);
-  assert.strictEqual(await switchFor("attention_required", ["video_protection_disabled_by_user"]), false);
+  assert.strictEqual(await switchFor("attention_required", ["camera_protection_disabled_by_user", "screen_protection_disabled_by_user"]), false);
   assert.strictEqual(await switchFor("attention_required", ["obs_privacy_scene_inactive"]), false, "one click turns it on again");
   assert.strictEqual(await switchFor("unavailable", ["obs_not_reachable"]), false);
 
@@ -850,52 +849,52 @@ async function testPopupSwitchFollowsKnownState() {
   assert.strictEqual(await switchFor("unknown"), null);
   assert.strictEqual(await switchFor("unavailable", ["agent_unavailable"]), null);
   for (const response of [null, { type: "protocol.error", code: "invalid_schema" }]) {
-    assert.strictEqual(switchOf(await openPopup({ response }), "video"), null);
+    assert.strictEqual(switchOf(await openPopup({ response }), "camera"), null);
   }
 
   // Opening the popup and receiving answers never sends a request by itself.
   const popup = await openPopup({ response: PROTECTED, responseAgeMs: 0 });
   popup.push(popupState({ response: status("protected", "attention_required", "partially_protected"), responseAgeMs: 0 }));
-  assert.strictEqual(switchOf(popup, "video"), false);
+  assert.strictEqual(switchOf(popup, "camera"), false);
   assert.strictEqual(setRequests(popup).length, 0);
 
   // A transition proves nothing: the switch keeps what the user asked for.
   popup.answer = () => ({ ok: true, response: status("protected", "unknown", "partially_protected", ["obs_transition_in_progress"]) });
-  await popup.click("video");
-  assert.strictEqual(switchOf(popup, "video"), true);
-  assert.strictEqual(popup.elements.video.textContent, "알 수 없음");
+  await popup.click("camera");
+  assert.strictEqual(switchOf(popup, "camera"), true);
+  assert.strictEqual(popup.elements.camera.textContent, "알 수 없음");
 }
 
 async function testPopupAppliesEachSwitchAtOnce() {
   // One click is enough, and only the clicked channel is changed.
   const one = await openPopup();
   one.answer = () => ({ ok: true, response: status("unknown", "protected", "partially_protected") });
-  await one.click("video");
-  assertJsonEqual(setRequests(one), [videoRequest(true)]);
-  assert.strictEqual(one.elements.video.textContent, "보호 중 (확인됨)");
+  await one.click("camera");
+  assertJsonEqual(setRequests(one), [cameraRequest(true)]);
+  assert.strictEqual(one.elements.camera.textContent, "보호 중 (확인됨)");
   assert.strictEqual(switchOf(one, "audio"), null);
-  one.answer = () => ({ ok: true, response: status("unknown", "attention_required", "attention_required", ["video_protection_disabled_by_user"]) });
-  await one.click("video");
-  assertJsonEqual(setRequests(one)[1], videoRequest(false));
-  assert.strictEqual(one.elements.video.textContent, "꺼짐");
+  one.answer = () => ({ ok: true, response: status("unknown", "attention_required", "attention_required", ["camera_protection_disabled_by_user", "screen_protection_disabled_by_user"]) });
+  await one.click("camera");
+  assertJsonEqual(setRequests(one)[1], cameraRequest(false));
+  assert.strictEqual(one.elements.camera.textContent, "꺼짐");
 
   // Both switched quickly: one request at a time, and no channel looks protected before its answer.
   const both = await openPopup();
   const waiting = [];
   both.answer = () => new Promise((resolve) => waiting.push(resolve));
   const done = both.click("audio");
-  both.click("video");
+  both.click("camera");
   assert.strictEqual(both.elements.audio.textContent, "적용 중…");
-  assert.strictEqual(both.elements.video.textContent, "적용 중…");
+  assert.strictEqual(both.elements.camera.textContent, "적용 중…");
   assert.notStrictEqual(both.elements["audio-choice"].dataset.tone, "ok");
   await new Promise(setImmediate);
   assertJsonEqual(setRequests(both), [audioRequest(true)]);
   waiting.shift()({ ok: true, response: status("protected", "attention_required", "partially_protected") });
   await new Promise(setImmediate);
-  assertJsonEqual(setRequests(both), [audioRequest(true), videoRequest(true)]);
+  assertJsonEqual(setRequests(both), [audioRequest(true), cameraRequest(true)]);
   assert.strictEqual(both.elements.audio.textContent, "보호 중 (확인됨)");
-  assert.strictEqual(both.elements.video.textContent, "적용 중…");
-  assert.strictEqual(switchOf(both, "video"), true, "an answer for audio does not undo the video click");
+  assert.strictEqual(both.elements.camera.textContent, "적용 중…");
+  assert.strictEqual(switchOf(both, "camera"), true, "an answer for audio does not undo the video click");
   waiting.shift()({ ok: true, response: PROTECTED });
   await done;
   assert.strictEqual(both.elements.overall.textContent, "보호 중 (확인됨)");
@@ -920,25 +919,25 @@ async function testPopupShowsRefusedSwitch() {
   const popup = await openPopup();
   popup.query = { ok: true, response: notConfigured };
   popup.answer = ({ target }) => ({
-    ok: true, response: target === "obs_profile" ? notConfigured : { type: "protocol.error", code: "invalid_schema" },
+    ok: true, response: target === "obs_camera" ? notConfigured : { type: "protocol.error", code: "invalid_schema" },
   });
   const done = popup.click("audio");
-  popup.click("video");
+  popup.click("camera");
   await done;
   assert.strictEqual(switchOf(popup, "audio"), false);
-  assert.strictEqual(switchOf(popup, "video"), true);
+  assert.strictEqual(switchOf(popup, "camera"), true);
   assert.strictEqual(popup.elements.audio.textContent, "사용 불가");
-  assert.ok(popup.elements["audio-note"].textContent.includes("오디오 보호 사용"));
+  assert.ok(popup.elements["audio-note"].textContent.includes("'오디오 보호'를 켜고"));
   assert.ok(popup.elements.message.textContent.startsWith("오디오: Agent가 요청을 거부했습니다."));
   await popup.poll();
   assert.ok(popup.elements.message.textContent.startsWith("오디오:"), "an automatic query keeps the reason");
 
   // No host at all: neither on nor off is claimed.
   const offline = await openPopup();
-  await offline.click("video");
-  assert.strictEqual(switchOf(offline, "video"), null);
-  assert.strictEqual(offline.elements.video.textContent, "확인되지 않음");
-  assert.ok(offline.elements.message.textContent.includes("Native Host"));
+  await offline.click("camera");
+  assert.strictEqual(switchOf(offline, "camera"), null);
+  assert.strictEqual(offline.elements.camera.textContent, "확인되지 않음");
+  assert.ok(offline.elements.message.textContent.includes("CueBlind에 연결할 수 없습니다"));
 }
 
 async function testStatusQueryIsReadOnlyAndQuiet() {
@@ -948,7 +947,7 @@ async function testStatusQueryIsReadOnlyAndQuiet() {
     assertJsonEqual(await h.dispatch({ type: "popup.query_status" }, sender), { ok: false, error: "forbidden" });
   }
   assertJsonEqual(
-    await h.dispatch({ type: "popup.query_status", target: "obs_profile" }, popupSender),
+    await h.dispatch({ type: "popup.query_status", target: "obs_camera" }, popupSender),
     { ok: false, error: "forbidden" });
   assert.strictEqual(h.connectCalls.length, 0);
 
@@ -967,21 +966,21 @@ async function testStatusQueryIsReadOnlyAndQuiet() {
   // An Agent or host without this message type: the last known status is kept.
   const refused = query();
   port.emitMessage({
-    schemaVersion: 1, type: "protocol.error", requestId: port.posted[1].requestId,
+    schemaVersion: 2, type: "protocol.error", requestId: port.posted[1].requestId,
     code: "unknown_message_type", message: "Message type is not allowed.",
   });
   assert.strictEqual((await refused).response.type, "protocol.error");
   assert.strictEqual((await h.dispatch({ type: "popup.get_state" }, popupSender)).state.response.type, "protection.status");
 
   const api = h.context.CueBlindBackground;
-  const valid = { schemaVersion: 1, type: "protection.query", requestId: "req-1" };
+  const valid = { schemaVersion: 2, type: "protection.query", requestId: "req-1" };
   assert.strictEqual(api.validateOutboundMessage(valid), true);
   assert.strictEqual(api.validateOutboundMessage({ ...valid, origin: "https://example.com" }), false);
-  assert.strictEqual(api.validateOutboundMessage({ ...valid, schemaVersion: 2 }), false);
+  assert.strictEqual(api.validateOutboundMessage({ ...valid, schemaVersion: 1 }), false);
 }
 
 async function testStatusQueryNeverBlocksUserRequest() {
-  const setMessage = { type: "popup.set_protection", target: "obs_profile", audioProtection: false, videoProtection: true };
+  const setMessage = { type: "popup.set_protection", target: "obs_camera", cameraProtection: true, screenProtection: false, audioProtection: false };
   const h = createHarness();
   const query = h.dispatch({ type: "popup.query_status" }, popupSender);
   const set = h.dispatch(setMessage, popupSender);
@@ -1018,28 +1017,28 @@ async function testPopupQueriesStatusWhileOpen() {
 
   // Opened with an old answer: checked at once, and kept current without any click.
   assert.strictEqual(popup.elements.overall.textContent, "보호 중 (확인됨)");
-  assert.strictEqual(switchOf(popup, "video"), true);
+  assert.strictEqual(switchOf(popup, "camera"), true);
   await popup.poll();
   assert.strictEqual(queries(popup), 2);
   assert.strictEqual([...popup.timers.values()][0].delay, 10000, "a new answer restarts the expiry");
   popup.query = { ok: true, response: status("protected", "attention_required", "partially_protected", ["obs_privacy_scene_inactive"]) };
   await popup.poll();
-  assert.strictEqual(popup.elements.video.textContent, "확인 필요");
-  assert.strictEqual(popup.elements["video-note"].textContent, "OBS가 보호 장면이 아닙니다.");
+  assert.strictEqual(popup.elements.camera.textContent, "확인 필요");
+  assert.strictEqual(popup.elements["camera-note"].textContent, "OBS가 보호 장면이 아닙니다.");
   assert.strictEqual(setRequests(popup).length, 0, "a query never applies protection");
 
   // A failure text of the user's own action is kept, while the states stay current.
   popup.elements.message.textContent = "실패 안내";
   popup.query = isProtected;
   await popup.poll();
-  assert.strictEqual(popup.elements.video.textContent, "보호 중 (확인됨)");
+  assert.strictEqual(popup.elements.camera.textContent, "보호 중 (확인됨)");
   assert.strictEqual(popup.elements.message.textContent, "실패 안내");
 
   // A connection error is removed once an answer arrives, and a busy worker is asked again later.
   popup.push(popupState({ connection: "disconnected", error: "native_host_unavailable" }));
   popup.query = { ok: false, error: "request_in_flight" };
   await popup.poll();
-  assert.ok(popup.elements.message.textContent.includes("Native Host"));
+  assert.ok(popup.elements.message.textContent.includes("CueBlind에 연결할 수 없습니다"));
   popup.query = isProtected;
   await popup.poll();
   assert.strictEqual(popup.elements.connection.textContent, "연결됨");
@@ -1051,7 +1050,7 @@ async function testPopupQueriesStatusWhileOpen() {
     { ok: true, response: { type: "protocol.error", code: "unknown_message_type" } },
   ]) {
     popup.answer = () => isProtected;
-    await popup.click("video");
+    await popup.click("camera");
     popup.query = failure;
     await popup.poll();
     assert.strictEqual(popup.polls.size, 0);
@@ -1066,7 +1065,7 @@ async function testPopupExplainsDetails() {
     const { elements } = await openPopup({
       responseAgeMs, response: status("unavailable", "unavailable", "unavailable", details),
     });
-    return [elements["audio-note"].textContent, elements["video-note"].textContent, elements.notice.textContent];
+    return [elements["audio-note"].textContent, elements["camera-note"].textContent, elements.notice.textContent];
   };
   const providerFailed = "CueBlind가 보호 상태를 확인하지 못했습니다. CueBlind 창을 확인해 주세요.";
 
@@ -1114,7 +1113,7 @@ async function testPopupReportsPageCheck() {
 
   // The next switch ends the page check.
   popup.answer = () => ({ ok: true, response: PROTECTED });
-  await popup.click("video");
+  await popup.click("camera");
   assert.strictEqual(popup.elements.message.textContent, "");
 }
 
@@ -1180,7 +1179,7 @@ async function testSensitivePagesAreReportedOnceAndCleared() {
 
   // A user action that is still running is neither lost nor made to fail.
   const user = h.dispatch(
-    { type: "popup.set_protection", target: "obs_profile", audioProtection: false, videoProtection: true },
+    { type: "popup.set_protection", target: "obs_camera", cameraProtection: true, screenProtection: false, audioProtection: false },
     popupSender);
   second.hide();
   await flush();
@@ -1190,7 +1189,7 @@ async function testSensitivePagesAreReportedOnceAndCleared() {
   assert.strictEqual((await user).ok, true);
   await flush();
   assertJsonEqual(native.posted[2], {
-    schemaVersion: 1,
+    schemaVersion: 2,
     type: "sensitive_context.detected",
     requestId: native.posted[2].requestId,
     origin: "https://example.com",
@@ -1200,7 +1199,7 @@ async function testSensitivePagesAreReportedOnceAndCleared() {
 
   // While that answer is awaited, a click waits instead of failing.
   const click = h.dispatch(
-    { type: "popup.set_protection", target: "obs_profile", audioProtection: false, videoProtection: false },
+    { type: "popup.set_protection", target: "obs_camera", cameraProtection: false, screenProtection: false, audioProtection: false },
     popupSender);
   native.emitMessage(validStatus(native.posted[2].requestId));
   await flush();
@@ -1213,7 +1212,7 @@ async function testPopupFollowsOutsideChangesQuickly() {
   popup.query = { ok: true, response: validStatus("q1") };
   await new Promise(setImmediate);
   assert.strictEqual(popup.pollDelay(), 2000, "CueBlind is not running");
-  popup.query = { ok: true, response: { ...validStatus("q2"), video: "protected", details: ["obs_sources_hidden"] } };
+  popup.query = { ok: true, response: { ...validStatus("q2"), camera: "protected", details: ["obs_sources_hidden:camera"] } };
   await popup.poll();
   assert.strictEqual(popup.pollDelay(), 100);
 }
@@ -1528,7 +1527,7 @@ async function testExtensionReloadsAfterAnUpdate() {
   h.lastPort.emitDisconnect();
   h.files.version = null;
   await h.updateCheck();
-  h.files.version = "1.0.1";
+  h.files.version = "99.0.0";
   await h.updateCheck();
   assert.strictEqual(h.files.reloads, 0, "never while a sensitive page is open");
 
@@ -1540,9 +1539,9 @@ async function testExtensionReloadsAfterAnUpdate() {
   assert.strictEqual(h.files.reloads, 0, "never while the popup is open");
 
   const next = createHarness();
-  next.files.version = "1.0.1";
+  next.files.version = "99.0.0";
   await next.updateCheck();
-  assert.strictEqual(next.files.reloads, 1, "found when the worker starts again");
+  assert.strictEqual(next.files.reloads, 1, "found when the worker starts again, also when Chrome knows the new manifest");
 }
 
 async function testHostNameOutsideTheContractIsReportedWithoutIt() {
@@ -1557,7 +1556,7 @@ async function testHostNameOutsideTheContractIsReportedWithoutIt() {
   const native = h.lastPort;
   assert.strictEqual(native?.posted.length, 1, "the page is protected");
   assertJsonEqual({ ...native.posted[0], requestId: "" }, {
-    schemaVersion: 1,
+    schemaVersion: 2,
     type: "sensitive_context.detected",
     requestId: "",
     signals: { urlKeywordMatched: false, passwordInputPresent: true, authFormHintPresent: false },
@@ -1747,11 +1746,11 @@ async function testStateReportsResponseAge() {
   assert.strictEqual(await getAge(), null);
 
   const pending = harness.dispatch(
-    { type: "popup.set_protection", target: "obs_profile", audioProtection: true, videoProtection: false }, popupSender);
+    { type: "popup.set_protection", target: "obs_camera", cameraProtection: false, screenProtection: false, audioProtection: true }, popupSender);
   const port = harness.ports[0];
   port.emitMessage({
-    schemaVersion: 1, type: "protection.status", requestId: port.posted[0].requestId,
-    overall: "partially_protected", audio: "protected", video: "unavailable", details: [],
+    schemaVersion: 2, type: "protection.status", requestId: port.posted[0].requestId,
+    overall: "partially_protected", camera: "unavailable", screen: "unavailable", audio: "protected", details: [],
   });
   await pending;
   assert.strictEqual(await getAge(), 0);
@@ -1761,7 +1760,61 @@ async function testStateReportsResponseAge() {
   assert.strictEqual(await getAge(), null);
 }
 
+async function testPopupKeepsCameraAndScreenApart() {
+  const answer = (extra) => popupState({ responseAgeMs: 0, response: { ...PROTECTED, overall: "partially_protected", ...extra } });
+  // What the user lets through is on, but not protected.
+  const popup = createPopup(answer({
+    screen: "attention_required", details: ["obs_sources_hidden:camera", "obs_sources_not_blocked:screen", "obs_microphones_muted"],
+  }));
+  await new Promise(setImmediate);
+  assert.strictEqual(popup.elements.camera.textContent, "보호 중 (확인됨)");
+  assert.ok(popup.elements["camera-note"].textContent.startsWith("지금 장면에 카메라가 나오지 않습니다."));
+  assert.strictEqual(popup.elements.screen.textContent, "막지 않음");
+  assert.strictEqual(popup.elements.screen.dataset.tone, "off");
+  assert.ok(popup.elements["screen-note"].textContent.includes("방송에 그대로 나옵니다"));
+  assert.strictEqual(switchOf(popup, "screen"), true, "one click turns it off");
+  assert.strictEqual(popup.elements.notice.textContent, "", "every code is explained");
+  popup.answer = () => ({ ok: true, response: PROTECTED });
+  await popup.click("screen");
+  assertJsonEqual(setRequests(popup), [{
+    type: "popup.set_protection", target: "obs_screen",
+    cameraProtection: false, screenProtection: false, audioProtection: false,
+  }]);
+
+  // A visible screen is a problem of the screen only.
+  popup.push(answer({ screen: "attention_required", details: ["obs_sources_hidden:camera", "obs_source_visible:screen"] }));
+  assert.strictEqual(popup.elements.screen.textContent, "확인 필요");
+  assert.strictEqual(switchOf(popup, "screen"), false, "one click protects it again");
+  assert.ok(popup.elements["screen-note"].textContent.includes("화면이 나올 수 있는 소스"));
+  assert.ok(!popup.elements["camera-note"].textContent.includes("화면"));
+
+  // Names of object members are no channels.
+  popup.push(answer({ screen: "unknown", details: ["obs_sources_hidden:constructor"] }));
+  assert.strictEqual(popup.elements.notice.textContent, "obs_sources_hidden:constructor");
+}
+
+// The popup must be able to explain whatever the Agent can report.
+async function testPopupKnowsEveryDetailOfTheAgent() {
+  const source = path.join(path.dirname(backgroundPath), "..", "CueBlind.Agent", "Modules", "Obs", "ObsDetailCodes.cs");
+  const codes = [...fs.readFileSync(source, "utf8").matchAll(/const string \w+ = "(\w+)"/g)].map((match) => match[1]);
+  assert.ok(codes.length > 30);
+  const onlyInSettings = ["obs_no_source_selected", "obs_no_microphone_selected", "obs_nothing_selected"];
+  for (const code of codes.filter((name) => !onlyInSettings.includes(name))) {
+    const shown = [];
+    for (const detail of [code, `${code}:camera`, `${code}:screen`]) {
+      const { elements } = await openPopup({
+        responseAgeMs: 0, response: { ...status("unknown", "unknown", "unknown"), details: [detail] },
+      });
+      const text = ["camera-note", "screen-note", "audio-note", "notice"].map((id) => elements[id].textContent).join("");
+      shown.push(text !== "" && !text.includes(code));
+    }
+    assert.ok(shown[0] || (shown[1] && shown[2]), `${code} is explained`);
+  }
+}
+
 const tests = [
+  ["PopupKeepsCameraAndScreenApart", testPopupKeepsCameraAndScreenApart],
+  ["PopupKnowsEveryDetailOfTheAgent", testPopupKnowsEveryDetailOfTheAgent],
   ["ProtectionSetFlowAndDuplicateConnection", testProtectionSetFlowAndDuplicateConnection],
   ["ContentDetectionDataMinimization", testContentDetectionDataMinimization],
   ["ContentSenderAndSchemaValidation", testContentSenderAndSchemaValidation],

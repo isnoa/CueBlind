@@ -312,7 +312,7 @@ internal static partial class Program
         AssertEqual("req-valid", status.RequestId, "response request ID");
         AssertEqual(ProtectionState.PartiallyProtected, status.Overall, "response overall");
         AssertEqual(ProtectionState.Protected, status.Audio, "response audio");
-        AssertEqual(ProtectionState.AttentionRequired, status.Video, "response video");
+        AssertEqual(ProtectionState.AttentionRequired, status.Camera, "response video");
         AssertTrue(status.Details.SequenceEqual(["video_output_not_configured"]), "response details");
     }
 
@@ -352,19 +352,19 @@ internal static partial class Program
         await WriteRawFrameAsync(
             input,
             Encoding.UTF8.GetBytes(
-                """{"schemaVersion":1,"type":"sensitive_context.detected","requestId":"req-schema","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none","extra":true}"""));
+                """{"schemaVersion":2,"type":"sensitive_context.detected","requestId":"req-schema","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none","extra":true}"""));
         await WriteRawFrameAsync(
             input,
             Encoding.UTF8.GetBytes(
-                """{"schemaVersion":2,"type":"sensitive_context.detected","requestId":"req-version","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none"}"""));
+                """{"schemaVersion":1,"type":"sensitive_context.detected","requestId":"req-version","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none"}"""));
         await WriteRawFrameAsync(
             input,
             Encoding.UTF8.GetBytes(
-                """{"schemaVersion":1,"type":"execute_shell","requestId":"req-type"}"""));
+                """{"schemaVersion":2,"type":"execute_shell","requestId":"req-type"}"""));
         await WriteRawFrameAsync(
             input,
             Encoding.UTF8.GetBytes(
-                """{"schemaVersion":1,"type":"sensitive_context.detected","requestId":"bad id","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none"}"""));
+                """{"schemaVersion":2,"type":"sensitive_context.detected","requestId":"bad id","signals":{"urlKeywordMatched":false,"passwordInputPresent":false,"authFormHintPresent":false},"confidence":"none"}"""));
         await WriteMessageFrameAsync(input, CreateSensitiveMessage("req-good"));
         await WriteMessageFrameAsync(input, ProtectionQueryMessage.Create("req-query"));
         input.Position = 0;
@@ -820,8 +820,9 @@ internal static partial class Program
     private static ProtectionStatusMessage CreateStatusResponse(string requestId)
     {
         ProtectionStatus status = ProtectionStatus.Create(
-            ProtectionObservation.Confirmed(ProtectionState.Protected),
             ProtectionObservation.Unconfirmed(ProtectionState.AttentionRequired),
+            ProtectionObservation.Unconfirmed(ProtectionState.AttentionRequired),
+            ProtectionObservation.Confirmed(ProtectionState.Protected),
             ["video_output_not_configured"]);
         return ProtectionStatusMessage.Create(requestId, status);
     }
@@ -846,7 +847,7 @@ internal static partial class Program
         AssertEqual(expectedRequestId, status.RequestId, $"{context}: request ID");
         AssertEqual(ProtectionState.Unavailable, status.Overall, $"{context}: overall");
         AssertEqual(ProtectionState.Unavailable, status.Audio, $"{context}: audio");
-        AssertEqual(ProtectionState.Unavailable, status.Video, $"{context}: video");
+        AssertEqual(ProtectionState.Unavailable, status.Camera, $"{context}: video");
         AssertTrue(status.Details.SequenceEqual(["agent_unavailable"]), $"{context}: details");
     }
 

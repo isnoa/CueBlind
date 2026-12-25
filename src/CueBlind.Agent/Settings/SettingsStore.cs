@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using CueBlind.Agent.Modules.Obs;
+using CueBlind.Agent.Providers;
 using CueBlind.Contracts;
 using CueBlind.Contracts.Policy;
 using CueBlind.Contracts.Protection;
@@ -30,6 +32,9 @@ public sealed record SettingsSaveResult(SettingsSaveStatus Status);
 public sealed class SettingsStore
 {
     public const int MaxSettingsFileBytes = 64 * 1024;
+
+    /// <summary>Until this version camera and screen were one channel. Its choice then counts for both.</summary>
+    private const int VideoVersion = 1;
 
     private static readonly JsonDocumentOptions DocumentOptions = new()
     {
@@ -172,10 +177,6 @@ public sealed class SettingsStore
         }
 
         Dictionary<string, JsonElement> properties = ReadProperties(root);
-        string[] allowed =
-            ["settingsVersion", "protectionMode", "audioProtectionEnabled", "videoProtectionEnabled", "allowedTargets"];
-        ValidateAllowedFields(properties, allowed);
-
         if (!properties.TryGetValue("settingsVersion", out JsonElement versionElement)
             || versionElement.ValueKind != JsonValueKind.Number
             || !versionElement.TryGetInt32(out int version))
@@ -183,14 +184,26 @@ public sealed class SettingsStore
             throw new ContractValidationException("Settings version must be an integer.");
         }
 
-        if (version != AgentSettings.CurrentVersion)
+        if (version is not (VideoVersion or AgentSettings.CurrentVersion))
         {
             throw new UnsupportedSettingsVersionException();
         }
 
+        bool isOlder = version == VideoVersion;
+        ValidateAllowedFields(
+            properties,
+            isOlder
+                ? ["settingsVersion", "protectionMode", "audioProtectionEnabled", "videoProtectionEnabled", "allowedTargets"]
+                :
+                [
+                    "settingsVersion", "protectionMode", "cameraProtectionEnabled", "screenProtectionEnabled",
+                    "audioProtectionEnabled", "allowedTargets",
+                ]);
+
         ProtectionMode mode = ParseMode(RequireString(properties, "protectionMode"));
         bool audio = RequireBool(properties, "audioProtectionEnabled");
-        bool video = RequireBool(properties, "videoProtectionEnabled");
+        bool camera = RequireBool(properties, isOlder ? "videoProtectionEnabled" : "cameraProtectionEnabled");
+        bool screen = RequireBool(properties, isOlder ? "videoProtectionEnabled" : "screenProtectionEnabled");
 
         if (!properties.TryGetValue("allowedTargets", out JsonElement targetsElement)
             || targetsElement.ValueKind != JsonValueKind.Array)
@@ -215,12 +228,18 @@ public sealed class SettingsStore
             string targetId = RequireString(targetProperties, "targetId");
             string applicationId = RequireString(targetProperties, "applicationId");
             string mediaPath = RequireString(targetProperties, "mediaPath");
-            MediaChannel channel = ParseChannel(RequireString(targetProperties, "channel"));
-            targets.Add(ProtectionTarget.Create(targetId, applicationId, mediaPath, channel));
+            string channel = RequireString(targetProperties, "channel");
+            if (isOlder && channel == "video")
+            {
+                targets.AddRange(ObsSetupService.CreatePictureTargets());
+                continue;
+            }
+
+            targets.Add(ProtectionTarget.Create(targetId, applicationId, mediaPath, ParseChannel(channel)));
         }
 
         ProtectionAllowlist allowlist = ProtectionAllowlist.Create(targets);
-        return AgentSettings.Create(mode, audio, video, allowlist);
+        return AgentSettings.Create(mode, camera, screen, audio, allowlist);
     }
 
     private static byte[] Serialize(AgentSettings settings)
@@ -231,8 +250,9 @@ public sealed class SettingsStore
             writer.WriteStartObject();
             writer.WriteNumber("settingsVersion", settings.Version);
             writer.WriteString("protectionMode", settings.Mode == ProtectionMode.Automatic ? "automatic" : "manual");
+            writer.WriteBoolean("cameraProtectionEnabled", settings.CameraProtectionEnabled);
+            writer.WriteBoolean("screenProtectionEnabled", settings.ScreenProtectionEnabled);
             writer.WriteBoolean("audioProtectionEnabled", settings.AudioProtectionEnabled);
-            writer.WriteBoolean("videoProtectionEnabled", settings.VideoProtectionEnabled);
             writer.WritePropertyName("allowedTargets");
             writer.WriteStartArray();
             foreach (ProtectionTarget target in settings.Allowlist.Targets)
@@ -241,7 +261,7 @@ public sealed class SettingsStore
                 writer.WriteString("targetId", target.TargetId);
                 writer.WriteString("applicationId", target.ApplicationId);
                 writer.WriteString("mediaPath", target.MediaPath);
-                writer.WriteString("channel", target.Channel == MediaChannel.Audio ? "audio" : "video");
+                writer.WriteString("channel", ProtectionProviderDetailCodes.GetName(target.Channel));
                 writer.WriteEndObject();
             }
 
@@ -320,12 +340,15 @@ public sealed class SettingsStore
 
     private static MediaChannel ParseChannel(string value)
     {
-        return value switch
+        foreach (MediaChannel channel in Enum.GetValues<MediaChannel>())
         {
-            "audio" => MediaChannel.Audio,
-            "video" => MediaChannel.Video,
-            _ => throw new ContractValidationException("Unknown media channel."),
-        };
+            if (value == ProtectionProviderDetailCodes.GetName(channel))
+            {
+                return channel;
+            }
+        }
+
+        throw new ContractValidationException("Unknown media channel.");
     }
 
     private static void TryDeleteTempFile(string tempPath)

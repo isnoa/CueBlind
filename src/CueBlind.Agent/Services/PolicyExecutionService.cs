@@ -1,4 +1,5 @@
 using CueBlind.Agent.Logging;
+using CueBlind.Agent.Providers;
 using CueBlind.Agent.Settings;
 using CueBlind.Contracts.Policy;
 using CueBlind.Contracts.Protection;
@@ -12,15 +13,14 @@ public interface IProtectionStatusProvider
 
 public sealed class UnavailableProtectionStatusProvider : IProtectionStatusProvider
 {
-    public const string AudioNotConfiguredDetail = "audio_protection_not_configured";
-    public const string VideoNotConfiguredDetail = "video_protection_not_configured";
-
     public ProtectionStatus GetStatus()
     {
+        ProtectionObservation unavailable = ProtectionObservation.Unconfirmed(ProtectionState.Unavailable);
         return ProtectionStatus.Create(
-            ProtectionObservation.Unconfirmed(ProtectionState.Unavailable),
-            ProtectionObservation.Unconfirmed(ProtectionState.Unavailable),
-            [AudioNotConfiguredDetail, VideoNotConfiguredDetail]);
+            unavailable,
+            unavailable,
+            unavailable,
+            Enum.GetValues<MediaChannel>().Select(ProtectionProviderDetailCodes.NotConfigured));
     }
 }
 
@@ -40,9 +40,7 @@ public interface IPolicyExecutionService
 
     PolicyDecision EvaluateSensitiveContext(SensitiveContextDetection detection, string targetId);
 
-    void SetUserSelection(bool audioProtectionEnabled, bool videoProtectionEnabled);
-
-    /// <summary>Atomically updates one channel selection and preserves the other channel.</summary>
+    /// <summary>Atomically updates one channel selection and preserves the other channels.</summary>
     void SetChannelSelection(MediaChannel channel, bool protectionEnabled);
 
     void SetMode(ProtectionMode mode);
@@ -82,10 +80,7 @@ public sealed class PolicyExecutionService : IPolicyExecutionService
         _statusProvider = statusProvider;
         _logger = logger;
         Policy = AgentSettings.Default.ToPolicy();
-        Status = ProtectionStatus.Create(
-            ProtectionObservation.Unconfirmed(ProtectionState.Unknown),
-            ProtectionObservation.Unconfirmed(ProtectionState.Unknown),
-            ["agent_not_initialized"]);
+        Status = ProtectionStatus.CreateUnconfirmed(ProtectionState.Unknown, "agent_not_initialized");
     }
 
     public ProtectionPolicy Policy { get; private set; }
@@ -150,10 +145,7 @@ public sealed class PolicyExecutionService : IPolicyExecutionService
             }
             catch (Exception ex)
             {
-                Status = ProtectionStatus.Create(
-                    ProtectionObservation.Unconfirmed(ProtectionState.Unavailable),
-                    ProtectionObservation.Unconfirmed(ProtectionState.Unavailable),
-                    ["status_refresh_failed"]);
+                Status = ProtectionStatus.CreateUnconfirmed(ProtectionState.Unavailable, "status_refresh_failed");
                 _logger.Error(SafeLogEvents.StatusRefreshFailed, ex);
             }
         }
@@ -167,53 +159,28 @@ public sealed class PolicyExecutionService : IPolicyExecutionService
         return Policy.EvaluateSensitiveContext(detection, targetId);
     }
 
-    public void SetUserSelection(bool audioProtectionEnabled, bool videoProtectionEnabled)
-    {
-        UpdatePolicy(policy => policy.WithUserSelection(audioProtectionEnabled, videoProtectionEnabled));
-    }
-
     public void SetChannelSelection(MediaChannel channel, bool protectionEnabled)
     {
-        UpdatePolicy(policy => channel switch
-        {
-            MediaChannel.Audio => policy.WithUserSelection(protectionEnabled, policy.VideoProtectionEnabled),
-            MediaChannel.Video => policy.WithUserSelection(policy.AudioProtectionEnabled, protectionEnabled),
-            _ => throw new ArgumentOutOfRangeException(nameof(channel)),
-        });
+        UpdatePolicy(policy => policy.WithChannel(channel, protectionEnabled));
     }
 
     public void SetMode(ProtectionMode mode)
     {
-        UpdatePolicy(policy => ProtectionPolicy.Create(
-            mode,
-            policy.AudioProtectionEnabled,
-            policy.VideoProtectionEnabled,
-            policy.Allowlist));
+        UpdatePolicy(policy => policy.WithMode(mode));
     }
 
     public bool RegisterTarget(ProtectionTarget target)
     {
         ArgumentNullException.ThrowIfNull(target);
-        return UpdatePolicy(policy => WithTargets(
-            policy,
-            policy.Allowlist.Targets.Where(existing => existing.TargetId != target.TargetId).Append(target)));
+        return UpdatePolicy(policy => policy.WithAllowlist(ProtectionAllowlist.Create(
+            policy.Allowlist.Targets.Where(existing => existing.TargetId != target.TargetId).Append(target))));
     }
 
     public bool RemoveTarget(string targetId)
     {
         ArgumentException.ThrowIfNullOrEmpty(targetId);
-        return UpdatePolicy(policy => WithTargets(
-            policy,
-            policy.Allowlist.Targets.Where(existing => existing.TargetId != targetId)));
-    }
-
-    private static ProtectionPolicy WithTargets(ProtectionPolicy policy, IEnumerable<ProtectionTarget> targets)
-    {
-        return ProtectionPolicy.Create(
-            policy.Mode,
-            policy.AudioProtectionEnabled,
-            policy.VideoProtectionEnabled,
-            ProtectionAllowlist.Create(targets));
+        return UpdatePolicy(policy => policy.WithAllowlist(ProtectionAllowlist.Create(
+            policy.Allowlist.Targets.Where(existing => existing.TargetId != targetId))));
     }
 
     private bool UpdatePolicy(Func<ProtectionPolicy, ProtectionPolicy> update)

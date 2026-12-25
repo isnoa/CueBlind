@@ -1,68 +1,63 @@
 using CueBlind.Agent.Providers;
-using CueBlind.Agent.Services;
 using CueBlind.Contracts.Policy;
 using CueBlind.Contracts.Protection;
 
 namespace CueBlind.Agent.Modules.Obs;
 
 /// <summary>
-/// Protects the OBS program output in the way the user chose: by switching to a scene prepared without
-/// the camera, or by hiding the cameras and captures of the current scene. Protected is reported only
-/// after OBS confirms that the transition has finished and that nothing visible can show the camera.
+/// Protects the camera or the screen in the OBS program output in the way the user chose: by hiding the sources of
+/// the current scene that can show it, or by switching to a scene prepared without them. Protected is reported only
+/// after OBS confirms that the transition has finished and that nothing visible can show it.
 /// Other routes, such as an app that opens the camera directly, are not covered.
 /// </summary>
 public sealed class ObsVideoProtectionProvider : ObsProtectionProvider
 {
-    public const string TargetMediaPath = "obs.program_scene";
-
     // Leaves time for the last checks after waiting for a transition.
     private static readonly TimeSpan TransitionReserve = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan TransitionPollInterval = TimeSpan.FromMilliseconds(40);
 
     private readonly ObsRestoreStore _restore;
-    private int _port;
     private ObsVideoMethod _method;
     private string _privacyScene = "";
     private IReadOnlyList<string> _keepVisible = [];
-    private string? _previousScene;
 
+    /// <param name="channel">The camera or the screen.</param>
     public ObsVideoProtectionProvider(
+        MediaChannel channel,
         ObsSettingsStore settings,
         IObsCredentialStore credentials,
         ObsRestoreStore restore)
         : base(
             settings,
             credentials,
-            TargetMediaPath,
-            UnavailableProtectionStatusProvider.VideoNotConfiguredDetail,
+            GetTargetMediaPath(channel),
+            ProtectionProviderDetailCodes.NotConfigured(channel),
             ObsChanges.Program)
     {
         ArgumentNullException.ThrowIfNull(restore);
+        Channel = channel;
         _restore = restore;
     }
 
-    public override MediaChannel Channel => MediaChannel.Video;
+    public override MediaChannel Channel { get; }
 
-    public override string ProviderId => "obs_program_video";
+    public override string ProviderId => Channel == MediaChannel.Camera ? "obs_camera" : "obs_screen";
+
+    public static string GetTargetMediaPath(MediaChannel channel) => channel switch
+    {
+        MediaChannel.Camera => "obs.camera_sources",
+        MediaChannel.Screen => "obs.screen_sources",
+        _ => throw new ArgumentOutOfRangeException(nameof(channel)),
+    };
 
     protected override bool TryUseSettings(ObsSettings settings)
     {
         _method = settings.VideoMethod;
         _keepVisible = settings.KeepVisible;
+        _privacyScene = settings.PrivacyScene;
         _restore.UsePort(settings.Port);
-        if (_port != settings.Port)
-        {
-            _port = settings.Port;
-            _privacyScene = settings.PrivacyScene;
-            _previousScene = _restore.Current.PreviousScene;
-        }
-        else if (_privacyScene != settings.PrivacyScene)
-        {
-            _privacyScene = settings.PrivacyScene;
-            RememberScene(null);
-        }
-
-        return true;
+        _restore.UsePrivacyScene(settings.PrivacyScene);
+        return settings.Protects(Channel);
     }
 
     protected override async Task<ProtectionChannelObservation> QueryAsync(
@@ -71,39 +66,52 @@ public sealed class ObsVideoProtectionProvider : ObsProtectionProvider
         CancellationToken token)
     {
         string scene = await client.GetCurrentProgramSceneAsync(token).ConfigureAwait(false);
-        if (_method == ObsVideoMethod.SwitchScene && scene != _privacyScene)
+        if (_method == ObsVideoMethod.SwitchScene)
         {
-            return await DescribeInactiveAsync(client, token).ConfigureAwait(false);
-        }
-
-        if (_method == ObsVideoMethod.HideSources)
-        {
-            IReadOnlyList<ObsExposedItem> visible = await ObsSceneContent
-                .FindExposedAsync(client, scene, token)
-                .ConfigureAwait(false);
-            // The user showed them again. If they are hidden later, that is the user's choice.
-            Forget([.. visible.Select(ToHiddenItem)]);
-            if (visible.Any(IsProtected))
+            if (scene != _privacyScene)
             {
-                return Inactive(ObsDetailCodes.SourceVisible);
+                return await DescribeInactiveAsync(client, token).ConfigureAwait(false);
+            }
+
+            // The other channel still needs the privacy scene, or is just returning to the scene from before.
+            ObsRestoreRecord record = _restore.Current;
+            if (!record.Channels.Contains(Channel) && (record.Channels.Count > 0 || record.PreviousScene is not null))
+            {
+                return Inactive(Detail(ObsDetailCodes.PrivacySceneShared));
+            }
+        }
+        else
+        {
+            IReadOnlyList<ObsExposedItem> found = await FindAsync(client, scene, token).ConfigureAwait(false);
+            // The user showed them again. If they are hidden later, that is the user's choice.
+            Forget([.. found.Where(IsVisible).Select(ToHiddenItem)]);
+            if (DescribeVisible(found) is { } inactive)
+            {
+                return inactive;
+            }
+
+            // A scene without a camera or screen is no protection; the next one may have it.
+            if (!_restore.Current.Channels.Contains(Channel))
+            {
+                return Inactive(Detail(ObsDetailCodes.NothingVisible));
             }
         }
 
         // In these two cases OBS may be running a transition that the cursor below does not describe.
         if (await client.GetStudioModeEnabledAsync(token).ConfigureAwait(false))
         {
-            return ProtectionChannelObservation.Unknown(ObsDetailCodes.StudioModeUnsupported);
+            return Unknown(ObsDetailCodes.StudioModeUnsupported);
         }
 
         if (await client.HasTransitionOverrideAsync(scene, token).ConfigureAwait(false))
         {
-            return ProtectionChannelObservation.Unknown(ObsDetailCodes.TransitionOverrideUnsupported);
+            return Unknown(ObsDetailCodes.TransitionOverrideUnsupported);
         }
 
         // The previous scene stays visible until the transition ends.
         if (!await WaitForTransitionEndAsync(client, budget, token).ConfigureAwait(false))
         {
-            return ProtectionChannelObservation.Unknown(ObsDetailCodes.TransitionInProgress);
+            return Unknown(ObsDetailCodes.TransitionInProgress);
         }
 
         if (_method == ObsVideoMethod.HideSources)
@@ -111,22 +119,22 @@ public sealed class ObsVideoProtectionProvider : ObsProtectionProvider
             // The scene checked above must still be the one on the air.
             return await client.GetCurrentProgramSceneAsync(token).ConfigureAwait(false) == scene
                 ? await ConfirmAsync(client, scene, ObsDetailCodes.SourcesHidden, token).ConfigureAwait(false)
-                : ProtectionChannelObservation.Unknown(ObsDetailCodes.TransitionInProgress);
+                : Unknown(ObsDetailCodes.TransitionInProgress);
         }
 
         string? problem = await ObsSceneContent
-            .FindPrivacySceneProblemAsync(client, _privacyScene, _keepVisible, token)
+            .FindPrivacySceneProblemAsync(client, _privacyScene, Channel, _keepVisible, token)
             .ConfigureAwait(false);
-        if (problem is not null)
-        {
-            return problem == ObsDetailCodes.PrivacySceneHasCamera
-                ? ProtectionChannelObservation.AttentionRequired(problem)
-                : ProtectionChannelObservation.Unknown(problem);
-        }
-
         if (await client.GetCurrentProgramSceneAsync(token).ConfigureAwait(false) != _privacyScene)
         {
             return await DescribeInactiveAsync(client, token).ConfigureAwait(false);
+        }
+
+        if (problem is not null)
+        {
+            return ObsDetailCodes.Split(problem).Code == ObsDetailCodes.PrivacySceneHasSource
+                ? ProtectionChannelObservation.AttentionRequired(problem)
+                : ProtectionChannelObservation.Unknown(problem);
         }
 
         return await ConfirmAsync(client, _privacyScene, ObsDetailCodes.ProgramSceneVerified, token)
@@ -137,25 +145,39 @@ public sealed class ObsVideoProtectionProvider : ObsProtectionProvider
     private async Task<ProtectionChannelObservation> ConfirmAsync(
         ObsWebSocketClient client,
         string scene,
-        string detail,
+        string code,
         CancellationToken token)
     {
         if (_keepVisible.Count > 0)
         {
-            IReadOnlyList<ObsExposedItem> visible = await ObsSceneContent
-                .FindExposedAsync(client, scene, token)
-                .ConfigureAwait(false);
-            if (visible.Any(IsProtected))
+            // Something may have been shown since the first check.
+            IReadOnlyList<ObsExposedItem> found = await FindAsync(client, scene, token).ConfigureAwait(false);
+            if (found.Any(item => IsVisible(item) && IsProtected(item)))
             {
-                return Inactive(ObsDetailCodes.SourceVisible); // Shown since the first check.
+                return Inactive(Detail(ObsDetailCodes.SourceVisible));
             }
 
-            detail = visible.Count > 0 ? ObsDetailCodes.SourcesExcluded : detail;
+            code = found.Any(IsVisible) ? ObsDetailCodes.SourcesExcluded : code;
         }
 
+        string detail = Detail(code);
         return ProtectionChannelObservation.VerifiedProtected(
             ProtectionVerificationEvidence.Complete(detail),
             [detail]);
+    }
+
+    /// <summary>Returns null when nothing of the scene speaks against protection.</summary>
+    private ProtectionChannelObservation? DescribeVisible(IReadOnlyList<ObsExposedItem> found)
+    {
+        if (found.Any(item => IsVisible(item) && IsProtected(item)))
+        {
+            return Inactive(Detail(ObsDetailCodes.SourceVisible));
+        }
+
+        // Without anything to keep back, "protected" would only be said about what the user lets through.
+        return found.Any(IsVisible) && !found.Any(IsProtected)
+            ? Inactive(Detail(ObsDetailCodes.SourcesNotBlocked))
+            : null;
     }
 
     private async Task<ProtectionChannelObservation> DescribeInactiveAsync(
@@ -164,7 +186,7 @@ public sealed class ObsVideoProtectionProvider : ObsProtectionProvider
     {
         IReadOnlyList<string> scenes = await client.GetSceneNamesAsync(token).ConfigureAwait(false);
         return scenes.Contains(_privacyScene, StringComparer.Ordinal)
-            ? Inactive(ObsDetailCodes.PrivacySceneInactive)
+            ? Inactive(Detail(ObsDetailCodes.PrivacySceneInactive))
             : ProtectionChannelObservation.Unavailable(ObsDetailCodes.SceneNotFound);
     }
 
@@ -173,33 +195,33 @@ public sealed class ObsVideoProtectionProvider : ObsProtectionProvider
         Budget budget,
         CancellationToken token)
     {
-        string current = await client.GetCurrentProgramSceneAsync(token).ConfigureAwait(false);
-        if (_method == ObsVideoMethod.HideSources)
+        await _restore.PictureGate.WaitAsync(token).ConfigureAwait(false);
+        try
         {
-            ObsHiddenItem[] visible =
-            [
-                .. (await ObsSceneContent.FindExposedAsync(client, current, token).ConfigureAwait(false))
-                    .Where(IsProtected)
-                    .Select(ToHiddenItem),
-            ];
-            if (visible.Length > 0)
+            string current = await client.GetCurrentProgramSceneAsync(token).ConfigureAwait(false);
+            if (_method == ObsVideoMethod.HideSources)
             {
-                // Remember them first: OBS may hide them even when its answer never arrives.
-                _restore.Update(record => record with { HiddenItems = [.. record.HiddenItems.Union(visible)] });
+                _restore.SetProtected(Channel, true);
+                await HideAsync(client, current, token).ConfigureAwait(false);
             }
-
-            foreach (ObsHiddenItem item in visible)
+            else
             {
-                await client
-                    .SetSceneItemEnabledAsync(item.Container, item.Id, enabled: false, token)
-                    .ConfigureAwait(false);
+                if (current != _privacyScene)
+                {
+                    // Remember it first: OBS may switch even when its answer never arrives.
+                    _restore.RememberScene(current);
+                }
+
+                _restore.SetProtected(Channel, true);
+                if (current != _privacyScene)
+                {
+                    await client.SetCurrentProgramSceneAsync(_privacyScene, token).ConfigureAwait(false);
+                }
             }
         }
-        else if (current != _privacyScene)
+        finally
         {
-            // Remember it first: OBS may switch even when its answer never arrives.
-            RememberScene(current);
-            await client.SetCurrentProgramSceneAsync(_privacyScene, token).ConfigureAwait(false);
+            _restore.PictureGate.Release();
         }
 
         // Gives longer transitions time to finish. The query afterwards decides the status.
@@ -207,45 +229,86 @@ public sealed class ObsVideoProtectionProvider : ObsProtectionProvider
         return ProtectionApplyResult.Applied;
     }
 
+    private async Task HideAsync(ObsWebSocketClient client, string scene, CancellationToken token)
+    {
+        ObsExposedItem[] found = [.. (await FindAsync(client, scene, token).ConfigureAwait(false)).Where(IsProtected)];
+        IReadOnlyList<ObsHiddenItem> known = _restore.Current.HiddenItems;
+        ObsHiddenItem[] hidden =
+        [
+            .. found
+                // What the other channel hid must also stay hidden for this one.
+                .Where(item => IsVisible(item) || known.Any(ToHiddenItem(item).IsSameItem))
+                .Select(ToHiddenItem),
+        ];
+        if (hidden.Except(known).Any())
+        {
+            // Remember them first: OBS may hide them even when its answer never arrives.
+            _restore.Update(record => record with { HiddenItems = [.. record.HiddenItems.Union(hidden)] });
+        }
+
+        foreach (ObsExposedItem item in found.Where(IsVisible))
+        {
+            await client
+                .SetSceneItemEnabledAsync(item.Container, item.Item.Id, enabled: false, token)
+                .ConfigureAwait(false);
+        }
+    }
+
     protected override async Task<ProtectionApplyResult> DisableAsync(
         ObsWebSocketClient client,
         CancellationToken token)
     {
-        // Also after the user changed the method while sources were hidden.
-        bool shownAgain = await ShowHiddenAsync(client, token).ConfigureAwait(false);
-        string current = await client.GetCurrentProgramSceneAsync(token).ConfigureAwait(false);
-        if (_method == ObsVideoMethod.HideSources)
+        await _restore.PictureGate.WaitAsync(token).ConfigureAwait(false);
+        try
         {
-            // Never show what the user hid, or what CueBlind has no record of.
-            return !shownAgain && await HasOnlyHiddenItemsAsync(client, current, token).ConfigureAwait(false)
-                ? ProtectionApplyResult.Rejected(ObsDetailCodes.SourcesLeftHidden)
-                : ProtectionApplyResult.Applied;
-        }
+            // Also after the user changed the method while sources were hidden.
+            _restore.SetProtected(Channel, false);
+            bool shownAgain = await ShowHiddenAsync(client, token).ConfigureAwait(false);
+            string current = await client.GetCurrentProgramSceneAsync(token).ConfigureAwait(false);
+            if (_method == ObsVideoMethod.HideSources)
+            {
+                // Never show what the user hid, or what CueBlind has no record of.
+                return !shownAgain && await HasOnlyHiddenItemsAsync(client, current, token).ConfigureAwait(false)
+                    ? ProtectionApplyResult.Rejected(Detail(ObsDetailCodes.SourcesLeftHidden))
+                    : ProtectionApplyResult.Applied;
+            }
 
-        if (current != _privacyScene)
-        {
-            // The user already left the privacy scene; there is nothing to return to.
-            _restore.Update(record => record.PreviousScene is null ? record : record with { PreviousScene = null });
+            if (current != _privacyScene)
+            {
+                // The user already left the privacy scene; there is nothing to return to.
+                _restore.Update(record => record.PreviousScene is null ? record : record with { PreviousScene = null });
+                return ProtectionApplyResult.Applied;
+            }
+
+            if (_restore.Current.Channels.Count > 0)
+            {
+                // The other channel still needs the privacy scene.
+                return ProtectionApplyResult.Applied;
+            }
+
+            if (_restore.LastScene is not { } previous)
+            {
+                // Never guess which scene to show; it could contain the camera.
+                return ProtectionApplyResult.Rejected(Detail(ObsDetailCodes.PreviousSceneUnknown));
+            }
+
+            await client.SetCurrentProgramSceneAsync(previous, token).ConfigureAwait(false);
+            _restore.Update(record => record with { PreviousScene = null });
             return ProtectionApplyResult.Applied;
         }
-
-        if (_previousScene is null)
+        finally
         {
-            // Never guess which scene to show; it could contain the camera.
-            return ProtectionApplyResult.Rejected(ObsDetailCodes.PreviousSceneUnknown);
+            _restore.PictureGate.Release();
         }
-
-        await client.SetCurrentProgramSceneAsync(_previousScene, token).ConfigureAwait(false);
-        // Kept only until CueBlind is closed: a scene from an earlier day would be a guess.
-        _restore.Update(record => record with { PreviousScene = null });
-        return ProtectionApplyResult.Applied;
     }
 
-    /// <summary>Shows the items CueBlind hid, also in scenes that are no longer active.</summary>
+    /// <summary>Shows the items CueBlind hid for this channel, also in scenes that are no longer active.</summary>
     private async Task<bool> ShowHiddenAsync(ObsWebSocketClient client, CancellationToken token)
     {
         bool shownAgain = false;
-        foreach (var container in _restore.Current.HiddenItems.GroupBy(hidden => (hidden.Container, hidden.IsGroup)))
+        foreach (var container in _restore.Current.HiddenItems
+            .Where(hidden => hidden.Channel == Channel)
+            .GroupBy(hidden => (hidden.Container, hidden.IsGroup)))
         {
             IReadOnlyList<ObsSceneItem> items;
             try
@@ -263,7 +326,8 @@ public sealed class ObsVideoProtectionProvider : ObsProtectionProvider
             foreach (ObsHiddenItem hidden in container)
             {
                 // The name guards against an item that reuses the number of a removed one.
-                if (items.Any(item => item.Id == hidden.Id && item.SourceName == hidden.SourceName && !item.IsEnabled))
+                if (!IsHiddenForOther(hidden)
+                    && items.Any(item => item.Id == hidden.Id && item.SourceName == hidden.SourceName && !item.IsEnabled))
                 {
                     await client
                         .SetSceneItemEnabledAsync(hidden.Container, hidden.Id, enabled: true, token)
@@ -285,11 +349,10 @@ public sealed class ObsVideoProtectionProvider : ObsProtectionProvider
     {
         ObsExposedItem[] items =
         [
-            .. (await ObsSceneContent
-                .FindExposedAsync(client, scene, token, includeHidden: true)
-                .ConfigureAwait(false)).Where(IsProtected),
+            .. (await FindAsync(client, scene, token).ConfigureAwait(false))
+                .Where(found => IsProtected(found) && !IsHiddenForOther(ToHiddenItem(found))),
         ];
-        return items.Length > 0 && items.All(found => !found.Item.IsEnabled);
+        return items.Length > 0 && !items.Any(IsVisible);
     }
 
     private static async Task<bool> WaitForTransitionEndAsync(
@@ -310,10 +373,16 @@ public sealed class ObsVideoProtectionProvider : ObsProtectionProvider
         return true;
     }
 
-    private void RememberScene(string? scene)
+    /// <summary>Every item of the scene that can show this channel, hidden or not.</summary>
+    private async Task<IReadOnlyList<ObsExposedItem>> FindAsync(
+        ObsWebSocketClient client,
+        string scene,
+        CancellationToken token)
     {
-        _previousScene = scene;
-        _restore.Update(record => record.PreviousScene == scene ? record : record with { PreviousScene = scene });
+        IReadOnlyList<ObsExposedItem> found = await ObsSceneContent
+            .FindExposedAsync(client, scene, token, includeHidden: true)
+            .ConfigureAwait(false);
+        return [.. found.Where(item => item.CanShow(Channel))];
     }
 
     private void Forget(IReadOnlyCollection<ObsHiddenItem> items)
@@ -323,8 +392,17 @@ public sealed class ObsVideoProtectionProvider : ObsProtectionProvider
             : record);
     }
 
+    private bool IsHiddenForOther(ObsHiddenItem hidden) =>
+        _restore.Current.HiddenItems.Any(item => item.Channel != Channel && item.IsSameItem(hidden));
+
     private bool IsProtected(ObsExposedItem found) => !_keepVisible.Contains(found.Item.SourceName);
 
-    private static ObsHiddenItem ToHiddenItem(ObsExposedItem found) =>
-        new(found.Container, found.ContainerIsGroup, found.Item.Id, found.Item.SourceName);
+    private static bool IsVisible(ObsExposedItem found) => found.Item.IsEnabled;
+
+    private ObsHiddenItem ToHiddenItem(ObsExposedItem found) =>
+        new(found.Container, found.ContainerIsGroup, found.Item.Id, found.Item.SourceName, Channel);
+
+    private string Detail(string code) => ObsDetailCodes.For(Channel, code);
+
+    private ProtectionChannelObservation Unknown(string code) => ProtectionChannelObservation.Unknown(Detail(code));
 }

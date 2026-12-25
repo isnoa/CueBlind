@@ -137,7 +137,7 @@ internal static partial class Program
         string pipeName = CreateTestPipeName();
         using NamedPipeServerStream server = CreateAgentServer(pipeName);
         NamedPipeDispatcher dispatcher = CreateDispatcher(pipeName, TimeSpan.FromSeconds(2));
-        var request = ProtectionSetMessage.Create("req-set-1", "obs_profile", true, false, ProtectionSetSource.UserAction);
+        var request = ProtectionSetMessage.Create("req-set-1", "obs_profile", false, false, true, ProtectionSetSource.UserAction);
 
         Task<DispatchResult> dispatch = dispatcher.DispatchAsync(request, CancellationToken.None);
         await WithinPipeTestTimeout(server.WaitForConnectionAsync());
@@ -146,7 +146,7 @@ internal static partial class Program
         var set = (ProtectionSetMessage)received;
         AssertEqual("req-set-1", set.RequestId, "request ID on the pipe");
         AssertEqual("obs_profile", set.Target, "target on the pipe");
-        AssertTrue(set.AudioProtection && !set.VideoProtection, "channel selection on the pipe");
+        AssertTrue(set.AudioProtection && !set.CameraProtection, "channel selection on the pipe");
         AssertEqual(ProtectionSetSource.UserAction, set.Source, "source on the pipe");
 
         await WriteAgentResponseAsync(server, CreateStatusResponse("req-set-1"));
@@ -158,7 +158,7 @@ internal static partial class Program
         AssertEqual("req-set-1", status.RequestId, "the response keeps the request ID");
         AssertEqual(ProtectionState.PartiallyProtected, status.Overall, "response overall");
         AssertEqual(ProtectionState.Protected, status.Audio, "response audio");
-        AssertEqual(ProtectionState.AttentionRequired, status.Video, "response video");
+        AssertEqual(ProtectionState.AttentionRequired, status.Camera, "response video");
 
         AssertEqual(
             0,
@@ -273,7 +273,7 @@ internal static partial class Program
         DispatchResult echo = await ExchangeAsync(pipeName, dispatcher, request, agent => WriteAgentResponseAsync(agent, request));
         AssertErrorResponse(echo.Response!, ProtocolErrorCode.UnknownMessageType, "req-1", "request type echoed as an answer");
 
-        var set = ProtectionSetMessage.Create("req-2", "obs_profile", true, true, ProtectionSetSource.AutomaticMode);
+        var set = ProtectionSetMessage.Create("req-2", "obs_profile", true, false, true, ProtectionSetSource.AutomaticMode);
         DispatchResult setEcho = await ExchangeAsync(pipeName, dispatcher, request, agent => WriteAgentResponseAsync(agent, set));
         AssertErrorResponse(setEcho.Response!, ProtocolErrorCode.UnknownMessageType, "req-1", "protection.set sent as an answer");
     }
@@ -287,23 +287,23 @@ internal static partial class Program
             (Encoding.UTF8.GetBytes("{"), ProtocolErrorCode.InvalidJson, "invalid JSON"),
             ([0xFF, 0xFE, 0xFD], ProtocolErrorCode.InvalidJson, "invalid UTF-8"),
             (Encoding.UTF8.GetBytes(
-                """{"schemaVersion":2,"type":"protection.status","requestId":"req-1","overall":"unavailable","audio":"unavailable","video":"unavailable","details":[]}"""),
+                """{"schemaVersion":1,"type":"protection.status","requestId":"req-1","overall":"unavailable","camera":"unavailable","screen":"unavailable","audio":"unavailable","details":[]}"""),
                 ProtocolErrorCode.UnsupportedProtocolVersion,
                 "unsupported schema version"),
             (Encoding.UTF8.GetBytes(
-                """{"schemaVersion":1,"type":"protection.status","requestId":"req-1","overall":"protected","audio":"protected","video":"unavailable","details":[]}"""),
+                """{"schemaVersion":2,"type":"protection.status","requestId":"req-1","overall":"protected","camera":"unavailable","screen":"unavailable","audio":"protected","details":[]}"""),
                 ProtocolErrorCode.InvalidSchema,
                 "status that contradicts its own channels"),
             (Encoding.UTF8.GetBytes(
-                """{"schemaVersion":1,"type":"protocol.error","requestId":"req-1","code":"invalid_schema","message":"Text from the Agent"}"""),
+                """{"schemaVersion":2,"type":"protocol.error","requestId":"req-1","code":"invalid_schema","message":"Text from the Agent"}"""),
                 ProtocolErrorCode.InvalidSchema,
                 "protocol.error with a message outside the catalog"),
             (Encoding.UTF8.GetBytes(
-                """{"schemaVersion":1,"type":"protection.status","requestId":"req-1","frame":1}"""),
+                """{"schemaVersion":2,"type":"protection.status","requestId":"req-1","frame":1}"""),
                 ProtocolErrorCode.ForbiddenContent,
                 "forbidden media field"),
             (Encoding.UTF8.GetBytes(
-                """{"schemaVersion":1,"type":"execute_shell","requestId":"req-1"}"""),
+                """{"schemaVersion":2,"type":"execute_shell","requestId":"req-1"}"""),
                 ProtocolErrorCode.UnknownMessageType,
                 "type outside the contract"),
         ];

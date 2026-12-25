@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Windows.Input;
+using CueBlind.Contracts.Protection;
 
 namespace CueBlind.Agent.Settings;
 
@@ -71,8 +73,11 @@ public sealed record Hotkey(
 /// <summary>How the user controls protection on this computer. Automatic protection is on by default.</summary>
 public sealed record AgentPreferences
 {
-    /// <summary>Automatic protection is on by default since version 2. Files without a version are older.</summary>
-    internal const int CurrentVersion = 2;
+    /// <summary>
+    /// Automatic protection is on by default since version 2; files without a version are older. Version 3 has one
+    /// choice for the camera and one for the screen instead of one for both.
+    /// </summary>
+    internal const int CurrentVersion = 3;
 
     [JsonPropertyName("version")]
     [JsonInclude]
@@ -90,8 +95,11 @@ public sealed record AgentPreferences
     [JsonPropertyName("overlayMonitor")]
     public string? OverlayMonitor { get; init; }
 
-    [JsonPropertyName("autoProtectVideo")]
-    public bool AutoProtectVideo { get; init; } = true;
+    [JsonPropertyName("autoProtectCamera")]
+    public bool AutoProtectCamera { get; init; } = true;
+
+    [JsonPropertyName("autoProtectScreen")]
+    public bool AutoProtectScreen { get; init; } = true;
 
     [JsonPropertyName("autoProtectAudio")]
     public bool AutoProtectAudio { get; init; } = true;
@@ -99,6 +107,17 @@ public sealed record AgentPreferences
     /// <summary>Ends automatic protection when the user leaves the page. Never ends the user's own.</summary>
     [JsonPropertyName("autoRelease")]
     public bool AutoRelease { get; init; } = true;
+
+    [JsonIgnore]
+    public bool AutoProtectsAny => AutoProtectCamera || AutoProtectScreen || AutoProtectAudio;
+
+    public bool AutoProtects(MediaChannel channel) => channel switch
+    {
+        MediaChannel.Camera => AutoProtectCamera,
+        MediaChannel.Screen => AutoProtectScreen,
+        MediaChannel.Audio => AutoProtectAudio,
+        _ => throw new ArgumentOutOfRangeException(nameof(channel)),
+    };
 }
 
 /// <summary>Keeps <see cref="AgentPreferences"/> in a file. An unreadable file gives the defaults.</summary>
@@ -162,24 +181,45 @@ public sealed class PreferencesStore
                 return new AgentPreferences();
             }
 
-            byte[] content = File.ReadAllBytes(_path);
-            AgentPreferences? loaded = JsonSerializer.Deserialize<AgentPreferences>(content, Options);
-            using (JsonDocument document = JsonDocument.Parse(content))
+            JsonNode? content = JsonNode.Parse(
+                File.ReadAllBytes(_path),
+                documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false });
+            if (content is JsonObject older)
             {
-                if (loaded is not null && !document.RootElement.TryGetProperty("version", out _))
-                {
-                    // Both were off unless the user had found them. The next save writes the version.
-                    loaded = loaded with { AutoProtectVideo = true, AutoProtectAudio = true };
-                }
+                Upgrade(older);
             }
 
+            AgentPreferences? loaded = content.Deserialize<AgentPreferences>(Options);
             return loaded is { Version: AgentPreferences.CurrentVersion } && Enum.IsDefined(loaded.OverlayPosition) && loaded.Hotkey is not { IsAllowed: false }
                 ? loaded
                 : new AgentPreferences();
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             return new AgentPreferences();
+        }
+    }
+
+    /// <summary>Keeps the choices of earlier versions. The next save writes the version.</summary>
+    private static void Upgrade(JsonObject file)
+    {
+        if (!file.ContainsKey("version"))
+        {
+            // Both were off unless the user had found them.
+            file.Remove("autoProtectVideo");
+            file.Remove("autoProtectAudio");
+            file["version"] = AgentPreferences.CurrentVersion;
+        }
+        else if (file["version"] is JsonValue version && version.TryGetValue(out int number) && number == 2)
+        {
+            if (file["autoProtectVideo"] is { } video)
+            {
+                file["autoProtectCamera"] = video.DeepClone();
+                file["autoProtectScreen"] = video.DeepClone();
+            }
+
+            file.Remove("autoProtectVideo");
+            file["version"] = AgentPreferences.CurrentVersion;
         }
     }
 }

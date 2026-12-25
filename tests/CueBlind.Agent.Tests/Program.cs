@@ -47,6 +47,7 @@ internal static class Program
             (nameof(SettingsStore_MissingFileUsesDefaults), SettingsStore_MissingFileUsesDefaults),
             (nameof(SettingsStore_SaveAndLoadRoundTrip), SettingsStore_SaveAndLoadRoundTrip),
             (nameof(SettingsStore_InvalidAndUnsupportedFilesUseDefaultsWithoutOverwrite), SettingsStore_InvalidAndUnsupportedFilesUseDefaultsWithoutOverwrite),
+            (nameof(SettingsStore_UpgradesTheVideoChoice), SettingsStore_UpgradesTheVideoChoice),
             (nameof(SettingsStore_OversizedAndIoErrorFilesUseDefaults), SettingsStore_OversizedAndIoErrorFilesUseDefaults),
             (nameof(SettingsStore_SaveIoErrorIsHandled), SettingsStore_SaveIoErrorIsHandled),
             (nameof(PolicyService_UnreadableSettingsAreNeverReplaced), PolicyService_UnreadableSettingsAreNeverReplaced),
@@ -123,7 +124,7 @@ internal static class Program
         AssertEqual(SettingsLoadStatus.Missing, result.Status, "missing status");
         AssertEqual(ProtectionMode.Manual, result.Settings.Mode, "default mode");
         AssertTrue(!result.Settings.AudioProtectionEnabled, "default audio off");
-        AssertTrue(!result.Settings.VideoProtectionEnabled, "default video off");
+        AssertTrue(!result.Settings.CameraProtectionEnabled, "default video off");
         AssertEqual(0, result.Settings.Allowlist.Targets.Count, "default allowlist empty");
         AssertTrue(!File.Exists(store.SettingsPath), "missing file is not created by load");
         return Task.CompletedTask;
@@ -137,12 +138,13 @@ internal static class Program
         ProtectionAllowlist allowlist = ProtectionAllowlist.Create(
         [
             ProtectionTarget.Create("obs_profile", "obs64.exe", "obs.scene.privacy", MediaChannel.Audio),
-            ProtectionTarget.Create("obs_video", "obs64.exe", "obs.filter.video_privacy", MediaChannel.Video),
+            ProtectionTarget.Create("obs_video", "obs64.exe", "obs.filter.video_privacy", MediaChannel.Camera),
         ]);
         AgentSettings settings = AgentSettings.Create(
             ProtectionMode.Automatic,
+            cameraProtectionEnabled: false,
+            screenProtectionEnabled: false,
             audioProtectionEnabled: true,
-            videoProtectionEnabled: false,
             allowlist);
 
         SettingsSaveResult save = store.TrySave(settings);
@@ -154,14 +156,14 @@ internal static class Program
         AssertEqual(settings.Version, load.Settings.Version, "version preserved");
         AssertEqual(settings.Mode, load.Settings.Mode, "mode preserved");
         AssertEqual(settings.AudioProtectionEnabled, load.Settings.AudioProtectionEnabled, "audio preserved");
-        AssertEqual(settings.VideoProtectionEnabled, load.Settings.VideoProtectionEnabled, "video preserved");
+        AssertEqual(settings.CameraProtectionEnabled, load.Settings.CameraProtectionEnabled, "video preserved");
         AssertEqual(2, load.Settings.Allowlist.Targets.Count, "allowlist count preserved");
         AssertTrue(
             settings.Allowlist.Targets.SequenceEqual(load.Settings.Allowlist.Targets),
             "allowlist entries preserved");
 
         string json = File.ReadAllText(path);
-        AssertTrue(json.Contains("\"settingsVersion\": 1", StringComparison.Ordinal), "version stored");
+        AssertTrue(json.Contains("\"settingsVersion\": 2", StringComparison.Ordinal), "version stored");
         AssertTrue(!json.Contains("password", StringComparison.OrdinalIgnoreCase), "no password field stored");
         AssertTrue(!json.Contains("token", StringComparison.OrdinalIgnoreCase), "no token field stored");
         return Task.CompletedTask;
@@ -180,7 +182,7 @@ internal static class Program
             """{"settingsVersion":1,"protectionMode":"\ud800","audioProtectionEnabled":true,"videoProtectionEnabled":false,"allowedTargets":[]}""",
             """{"settingsVersion":1,"protectionMode":"manual","audioProtectionEnabled":"true","videoProtectionEnabled":false,"allowedTargets":[]}""",
             """{"settingsVersion":1,"protectionMode":"manual","audioProtectionEnabled":true,"videoProtectionEnabled":false,"allowedTargets":[],"allowedTargets":[]}""",
-            """{"settingsVersion":1,"protectionMode":"manual","audioProtectionEnabled":true,"videoProtectionEnabled":false,"allowedTargets":[{"targetId":"a","applicationId":"app","mediaPath":"path","channel":"audio"},{"targetId":"a","applicationId":"app2","mediaPath":"path2","channel":"video"}]}""",
+            """{"settingsVersion":1,"protectionMode":"manual","audioProtectionEnabled":true,"videoProtectionEnabled":false,"allowedTargets":[{"targetId":"a","applicationId":"app","mediaPath":"path","channel":"audio"},{"targetId":"a","applicationId":"app2","mediaPath":"path2","channel":"audio"}]}""",
         };
 
         foreach (string content in invalidContents)
@@ -193,12 +195,42 @@ internal static class Program
         }
 
         string futureContent =
-            """{"settingsVersion":2,"protectionMode":"automatic","audioProtectionEnabled":true,"videoProtectionEnabled":true,"allowedTargets":[]}""";
+            """{"settingsVersion":3,"protectionMode":"automatic","audioProtectionEnabled":true,"videoProtectionEnabled":true,"allowedTargets":[]}""";
         File.WriteAllText(path, futureContent);
         SettingsLoadResult future = store.Load();
         AssertEqual(SettingsLoadStatus.UnsupportedVersion, future.Status, "future version status");
         AssertEqual(AgentSettings.Default, future.Settings, "future version fallback");
         AssertEqual(futureContent, File.ReadAllText(path), "future file preserved");
+        return Task.CompletedTask;
+    }
+
+    private static Task SettingsStore_UpgradesTheVideoChoice()
+    {
+        using var workspace = new TempWorkspace();
+        var store = new SettingsStore(Path.Combine(workspace.Path, "settings.json"));
+        foreach (bool video in new[] { true, false })
+        {
+            File.WriteAllText(
+                store.SettingsPath,
+                $$"""{"settingsVersion":1,"protectionMode":"automatic","audioProtectionEnabled":{{(video ? "false" : "true")}},"videoProtectionEnabled":{{(video ? "true" : "false")}},"allowedTargets":[{"targetId":"obs_profile","applicationId":"obs64.exe","mediaPath":"obs.program_scene","channel":"video"},{"targetId":"obs_microphones","applicationId":"obs64.exe","mediaPath":"obs.microphones","channel":"audio"}]}""");
+            SettingsLoadResult result = store.Load();
+            AssertEqual(SettingsLoadStatus.Loaded, result.Status, "earlier version read");
+            AssertEqual(video, result.Settings.CameraProtectionEnabled, "the choice counts for the camera");
+            AssertEqual(video, result.Settings.ScreenProtectionEnabled, "and for the screen");
+            AssertEqual(!video, result.Settings.AudioProtectionEnabled, "audio unchanged");
+            AssertEqual(
+                "obs_camera Camera,obs_microphones Audio,obs_screen Screen",
+                string.Join(',', result.Settings.Allowlist.Targets.Select(target => $"{target.TargetId} {target.Channel}").Order()),
+                "both can be turned on without setting up OBS again");
+            AssertEqual(SettingsSaveStatus.Saved, store.TrySave(result.Settings).Status, "saved in the new form");
+            AssertEqual(result.Settings.Allowlist.Targets.Count, store.Load().Settings.Allowlist.Targets.Count, "read again");
+        }
+
+        // Fields of one version are not accepted in the other.
+        File.WriteAllText(
+            store.SettingsPath,
+            """{"settingsVersion":2,"protectionMode":"manual","audioProtectionEnabled":true,"videoProtectionEnabled":true,"allowedTargets":[]}""");
+        AssertEqual(SettingsLoadStatus.Invalid, store.Load().Status, "mixed versions");
         return Task.CompletedTask;
     }
 
@@ -471,18 +503,18 @@ internal static class Program
         AssertEqual(ProtectionMode.Manual, policyService.Policy.Mode, "default policy mode");
         AssertEqual(ProtectionState.Unavailable, policyService.Status.Overall, "default overall unavailable");
         AssertEqual(ProtectionState.Unavailable, policyService.Status.Audio.State, "default audio unavailable");
-        AssertEqual(ProtectionState.Unavailable, policyService.Status.Video.State, "default video unavailable");
+        AssertEqual(ProtectionState.Unavailable, policyService.Status.Camera.State, "default video unavailable");
         AssertTrue(
-            policyService.Status.Details.Contains(UnavailableProtectionStatusProvider.AudioNotConfiguredDetail),
+            policyService.Status.Details.Contains(ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Audio)),
             "audio not configured detail");
         AssertTrue(
-            policyService.Status.Details.Contains(UnavailableProtectionStatusProvider.VideoNotConfiguredDetail),
+            policyService.Status.Details.Contains(ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Camera)),
             "video not configured detail");
 
         AgentStatusViewModel viewModel = runtime.Services.GetRequiredService<AgentStatusViewModel>();
-        AssertEqual("단축키: 없음, 자동 보호: 영상·오디오", viewModel.ControlText, "ui automatic protection");
+        AssertEqual("단축키: 없음, 자동 보호: 카메라·화면·오디오", viewModel.ControlText, "ui automatic protection");
         AssertEqual("비활성", viewModel.Audio.State, "ui audio explicit disabled");
-        AssertEqual("비활성", viewModel.Video.State, "ui video explicit disabled");
+        AssertEqual("비활성", viewModel.Camera.State, "ui video explicit disabled");
         AssertEqual("설정이 필요합니다", viewModel.Overall.State, "ui asks for the setup first");
 
         await runtime.StopAsync();
@@ -531,8 +563,9 @@ internal static class Program
         ]);
         AgentSettings saved = AgentSettings.Create(
             ProtectionMode.Automatic,
+            cameraProtectionEnabled: false,
+            screenProtectionEnabled: false,
             audioProtectionEnabled: true,
-            videoProtectionEnabled: false,
             allowlist);
         AssertEqual(SettingsSaveStatus.Saved, store.TrySave(saved).Status, "seed settings");
 
@@ -549,21 +582,22 @@ internal static class Program
         PolicyDecision decision = service.EvaluateSensitiveContext(detection, "obs_profile");
         AssertTrue(decision.TargetAllowed, "allowlisted target");
         AssertTrue(decision.AudioProtectionRequested, "automatic audio request");
-        AssertTrue(!decision.VideoProtectionRequested, "video remains independent/off");
+        AssertTrue(!decision.CameraProtectionRequested, "video remains independent/off");
         AssertEqual(ProtectionState.Unavailable, service.Status.Overall, "policy request does not become protected");
         AssertEqual(ProtectionState.Unavailable, service.Status.Audio.State, "audio request status remains unavailable");
 
-        service.SetUserSelection(audioProtectionEnabled: false, videoProtectionEnabled: true);
+        service.SetChannelSelection(MediaChannel.Camera, true);
+        service.SetChannelSelection(MediaChannel.Audio, false);
         AssertTrue(stateChangedCount > 0, "policy change raised state changed");
         AssertTrue(!service.Policy.AudioProtectionEnabled, "audio policy updated independently");
-        AssertTrue(service.Policy.VideoProtectionEnabled, "video policy updated independently");
+        AssertTrue(service.Policy.CameraProtectionEnabled, "video policy updated independently");
         AssertEqual(ProtectionState.Unavailable, service.Status.Overall, "policy update leaves actual status separate");
 
         SettingsLoadResult reloaded = store.Load();
         AssertEqual(SettingsLoadStatus.Loaded, reloaded.Status, "persisted settings load");
         AssertEqual(ProtectionMode.Automatic, reloaded.Settings.Mode, "mode persisted");
         AssertTrue(!reloaded.Settings.AudioProtectionEnabled, "audio preference persisted");
-        AssertTrue(reloaded.Settings.VideoProtectionEnabled, "video preference persisted");
+        AssertTrue(reloaded.Settings.CameraProtectionEnabled, "video preference persisted");
         AssertTrue(logger.Events.Contains("INFO:" + SafeLogEvents.PolicyUpdated), "policy update logged safely");
         return Task.CompletedTask;
     }
@@ -573,14 +607,15 @@ internal static class Program
         using var workspace = new TempWorkspace();
         string settingsPath = Path.Combine(workspace.Path, "settings.json");
         string futureContent =
-            """{"settingsVersion":2,"protectionMode":"automatic","audioProtectionEnabled":true,"videoProtectionEnabled":true,"allowedTargets":[]}""";
+            """{"settingsVersion":3,"protectionMode":"automatic","audioProtectionEnabled":true,"videoProtectionEnabled":true,"allowedTargets":[]}""";
         File.WriteAllText(settingsPath, futureContent);
 
         var store = new SettingsStore(settingsPath);
         var logger = new RecordingLogger();
         var service = new PolicyExecutionService(store, new UnavailableProtectionStatusProvider(), logger);
         service.Initialize();
-        service.SetUserSelection(audioProtectionEnabled: true, videoProtectionEnabled: false);
+        service.SetChannelSelection(MediaChannel.Camera, false);
+        service.SetChannelSelection(MediaChannel.Audio, true);
         service.SetMode(ProtectionMode.Automatic);
 
         AssertEqual(futureContent, File.ReadAllText(settingsPath), "future version file is not overwritten by policy updates");
@@ -596,7 +631,8 @@ internal static class Program
             new UnavailableProtectionStatusProvider(),
             recoveryLogger);
         recoveryService.Initialize();
-        recoveryService.SetUserSelection(audioProtectionEnabled: true, videoProtectionEnabled: false);
+        recoveryService.SetChannelSelection(MediaChannel.Camera, false);
+        recoveryService.SetChannelSelection(MediaChannel.Audio, true);
         SettingsLoadResult recovered = store.Load();
         AssertEqual(SettingsLoadStatus.Loaded, recovered.Status, "corrupt file recovered after explicit policy save");
         AssertTrue(recovered.Settings.AudioProtectionEnabled, "recovered settings contain policy change");
@@ -608,6 +644,7 @@ internal static class Program
         using var workspace = new TempWorkspace();
         var store = new SettingsStore(Path.Combine(workspace.Path, "settings.json"));
         var protectedStatus = ProtectionStatus.Create(
+            ProtectionObservation.Confirmed(ProtectionState.Protected),
             ProtectionObservation.Confirmed(ProtectionState.Protected),
             ProtectionObservation.Confirmed(ProtectionState.Protected),
             Array.Empty<string>());
@@ -623,7 +660,7 @@ internal static class Program
         AssertTrue(service.Status.Overall != ProtectionState.Protected, "refreshed status cannot stay protected");
         AssertEqual(ProtectionState.Unavailable, service.Status.Overall, "refresh failure downgrades to unavailable");
         AssertEqual(ProtectionState.Unavailable, service.Status.Audio.State, "audio downgraded");
-        AssertEqual(ProtectionState.Unavailable, service.Status.Video.State, "video downgraded");
+        AssertEqual(ProtectionState.Unavailable, service.Status.Camera.State, "video downgraded");
         AssertTrue(
             service.Status.Details.Contains("status_refresh_failed", StringComparer.Ordinal),
             "refresh failure detail present");
@@ -639,25 +676,27 @@ internal static class Program
         var store = new SettingsStore(Path.Combine(workspace.Path, "settings.json"));
         var statusProvider = new FixedStatusProvider(
             ProtectionStatus.Create(
-                ProtectionObservation.Confirmed(ProtectionState.Protected),
                 ProtectionObservation.Unconfirmed(ProtectionState.Unavailable),
+                ProtectionObservation.Unconfirmed(ProtectionState.Unavailable),
+                ProtectionObservation.Confirmed(ProtectionState.Protected),
                 ["video_output_unavailable"]));
         var logger = new RecordingLogger();
         var service = new PolicyExecutionService(store, statusProvider, logger);
         service.Initialize();
 
         AssertEqual(ProtectionState.Protected, service.Status.Audio.State, "audio independent protected");
-        AssertEqual(ProtectionState.Unavailable, service.Status.Video.State, "video independent unavailable");
+        AssertEqual(ProtectionState.Unavailable, service.Status.Camera.State, "video independent unavailable");
         AssertEqual(ProtectionState.PartiallyProtected, service.Status.Overall, "overall partially protected");
 
         var viewModel = new AgentStatusViewModel(
             service, new PreferencesStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "none.json")));
         AssertEqual(new ChannelStatus("오디오", "보호 중 (확인됨)", null, OverlayTone.Protected), viewModel.Audio, "audio protected");
-        AssertEqual(new ChannelStatus("영상", "사용 불가", null, OverlayTone.Warning), viewModel.Video, "video unavailable");
+        AssertEqual(new ChannelStatus("카메라", "사용 불가", null, OverlayTone.Warning), viewModel.Camera, "video unavailable");
 
         int changed = 0;
         viewModel.PropertyChanged += (_, _) => changed++;
-        service.SetUserSelection(true, true);
+        service.SetChannelSelection(MediaChannel.Camera, true);
+        service.SetChannelSelection(MediaChannel.Audio, true);
         AssertTrue(changed > 0, "view model refreshes on policy change");
         viewModel.Dispose();
         return Task.CompletedTask;
@@ -688,19 +727,19 @@ internal static class Program
 
         ChannelStatus disabledAudio = ProtectionStatusPresenter.DescribeChannel(
             ProtectionState.Unavailable,
-            [UnavailableProtectionStatusProvider.AudioNotConfiguredDetail, UnavailableProtectionStatusProvider.VideoNotConfiguredDetail],
+            [ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Audio), ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Camera)],
             MediaChannel.Audio);
         ChannelStatus disabledVideo = ProtectionStatusPresenter.DescribeChannel(
             ProtectionState.Unavailable,
-            [UnavailableProtectionStatusProvider.AudioNotConfiguredDetail, UnavailableProtectionStatusProvider.VideoNotConfiguredDetail],
-            MediaChannel.Video);
+            [ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Audio), ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Camera)],
+            MediaChannel.Camera);
         AssertTrue(disabledAudio is { State: "비활성", Note: not null }, "audio explicitly disabled");
         AssertTrue(disabledVideo is { State: "비활성", Note: not null }, "video explicitly disabled");
 
         ChannelStatus unavailableNotDisabled = ProtectionStatusPresenter.DescribeChannel(
             ProtectionState.Unavailable,
             ["video_output_unavailable"],
-            MediaChannel.Video);
+            MediaChannel.Camera);
         AssertEqual("사용 불가", unavailableNotDisabled.State, "generic unavailable is distinct from not configured");
         AssertEqual(
             "꺼짐",
@@ -710,22 +749,25 @@ internal static class Program
         AssertEqual(
             "사용자 확인 필요",
             ProtectionStatusPresenter.DescribeChannel(
-                ProtectionState.AttentionRequired, ["audio_protection_disabled_by_user"], MediaChannel.Video).State,
+                ProtectionState.AttentionRequired, ["audio_protection_disabled_by_user"], MediaChannel.Camera).State,
             "audio disabled detail does not relabel video");
 
         // The window: protection that is only turned off is no problem, one that was lost is.
         ProtectionStatus live = ProtectionStatus.Create(
             ProtectionObservation.Unconfirmed(ProtectionState.AttentionRequired),
             ProtectionObservation.Unconfirmed(ProtectionState.AttentionRequired),
-            ["obs_microphone_live", "obs_sources_left_hidden"]);
+            ProtectionObservation.Unconfirmed(ProtectionState.AttentionRequired),
+            ["obs_microphone_live", "obs_sources_left_hidden:camera", "obs_sources_not_blocked:screen"]);
         ProtectionPolicy Policy(bool enabled) => ProtectionPolicy.Create(
             ProtectionMode.Manual,
+            enabled,
             enabled,
             enabled,
             ProtectionAllowlist.Create(
             [
                 ProtectionTarget.Create("obs_microphones", "obs", "microphones", MediaChannel.Audio),
-                ProtectionTarget.Create("obs_profile", "obs", "program", MediaChannel.Video),
+                ProtectionTarget.Create("obs_camera", "obs", "camera", MediaChannel.Camera),
+                ProtectionTarget.Create("obs_screen", "obs", "screen", MediaChannel.Screen),
             ]));
         ChannelStatus off = ProtectionStatusPresenter.DescribeOverall(Policy(false), live, new Hotkey(ModifierKeys.None, Key.F8));
         AssertTrue(off is { State: "보호 꺼짐", Tone: OverlayTone.Neutral } && off.Note!.Contains("F8"), "off with the way to turn it on");
@@ -734,8 +776,16 @@ internal static class Program
             ProtectionStatusPresenter.DescribeChannel(Policy(false), live, MediaChannel.Audio),
             "off needs no reason");
         AssertTrue(
-            ProtectionStatusPresenter.DescribeChannel(Policy(false), live, MediaChannel.Video) is { State: "꺼짐", Note: not null },
+            ProtectionStatusPresenter.DescribeChannel(Policy(false), live, MediaChannel.Camera) is { State: "꺼짐", Note: not null },
             "what the user has to do stays visible");
+        AssertEqual(
+            new ChannelStatus("화면", "꺼짐", null, OverlayTone.Neutral),
+            ProtectionStatusPresenter.DescribeChannel(Policy(false), live, MediaChannel.Screen),
+            "each channel shows only its own details");
+        AssertTrue(
+            ProtectionStatusPresenter.DescribeChannel(Policy(true), live, MediaChannel.Screen)
+                is { State: "막지 않음", Note: not null, Tone: OverlayTone.Neutral },
+            "what the user lets through is neither protected nor a problem");
         AssertEqual(
             OverlayTone.Warning,
             ProtectionStatusPresenter.DescribeOverall(Policy(true), live, null).Tone,
@@ -812,9 +862,9 @@ internal static class Program
             AssertEqual("req-pipe-1", status.RequestId, "request ID preserved");
             AssertEqual(ProtectionState.Unavailable, status.Overall, "actual provider unavailable");
             AssertEqual(ProtectionState.Unavailable, status.Audio, "audio unavailable");
-            AssertEqual(ProtectionState.Unavailable, status.Video, "video unavailable");
-            AssertTrue(status.Details.Contains(UnavailableProtectionStatusProvider.AudioNotConfiguredDetail), "audio detail");
-            AssertTrue(status.Details.Contains(UnavailableProtectionStatusProvider.VideoNotConfiguredDetail), "video detail");
+            AssertEqual(ProtectionState.Unavailable, status.Camera, "video unavailable");
+            AssertTrue(status.Details.Contains(ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Audio)), "audio detail");
+            AssertTrue(status.Details.Contains(ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Camera)), "video detail");
             AssertEqual(0, CountPipeRejectionEvents(logger), "valid sensitive context request is not rejected");
         }
         finally
@@ -842,6 +892,7 @@ internal static class Program
         ProtectionStatusMessage wrongDirection = ProtectionStatusMessage.Create(
             "req-wrong-direction",
             ProtectionStatus.Create(
+                ProtectionObservation.Unconfirmed(ProtectionState.Unavailable),
                 ProtectionObservation.Unconfirmed(ProtectionState.Unavailable),
                 ProtectionObservation.Unconfirmed(ProtectionState.Unavailable)));
         ProtocolMessage directionResponse = await SendAndReceiveAsync(client, wrongDirection);
@@ -901,17 +952,17 @@ internal static class Program
 
         ProtocolMessage setResponse = await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-set", "obs_profile", true, false, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-set", "obs_profile", false, false, true, ProtectionSetSource.UserAction));
         AssertTrue(setResponse is ProtectionStatusMessage, "protection.set status response");
         var setStatus = (ProtectionStatusMessage)setResponse;
         AssertEqual("req-set", setStatus.RequestId, "set request ID preserved");
         AssertEqual(ProtectionState.PartiallyProtected, setStatus.Overall, "aggregate with unconfigured video");
         AssertEqual(ProtectionState.Protected, setStatus.Audio, "audio verified protected");
-        AssertEqual(ProtectionState.Unavailable, setStatus.Video, "video remains not configured");
+        AssertEqual(ProtectionState.Unavailable, setStatus.Camera, "video remains not configured");
         AssertEqual(1, audioProvider.ApplyCalls, "provider apply invoked once");
         AssertEqual(2, audioProvider.QueryCalls, "startup plus post-apply verify query");
         AssertTrue(fixture.Service.Policy.AudioProtectionEnabled, "audio policy updated");
-        AssertTrue(!fixture.Service.Policy.VideoProtectionEnabled, "video policy unchanged");
+        AssertTrue(!fixture.Service.Policy.CameraProtectionEnabled, "video policy unchanged");
         AssertEqual(ProtectionState.Protected, fixture.Service.Status.Audio.State, "policy snapshot refreshed");
         SettingsLoadResult reloaded = fixture.Store.Load();
         AssertEqual(SettingsLoadStatus.Loaded, reloaded.Status, "settings persisted");
@@ -923,7 +974,7 @@ internal static class Program
         var queryStatus = (ProtectionStatusMessage)queryResponse;
         AssertEqual("req-query", queryStatus.RequestId, "query request ID preserved");
         AssertEqual(ProtectionState.Protected, queryStatus.Audio, "query reports the current audio state");
-        AssertEqual(ProtectionState.Unavailable, queryStatus.Video, "query reports the current video state");
+        AssertEqual(ProtectionState.Unavailable, queryStatus.Camera, "query reports the current video state");
         AssertTrue(queryStatus.Details.SequenceEqual(setStatus.Details), "query reports the current details");
         AssertEqual(1, audioProvider.ApplyCalls, "query does not apply protection");
         AssertEqual(2, audioProvider.QueryCalls, "query does not call the provider");
@@ -932,7 +983,7 @@ internal static class Program
 
         ProtocolMessage unknownTargetResponse = await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-unknown", "unknown_target", false, true, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-unknown", "unknown_target", true, false, false, ProtectionSetSource.UserAction));
         AssertTrue(unknownTargetResponse is ProtocolErrorMessage, "unknown target rejected");
         var unknownTargetError = (ProtocolErrorMessage)unknownTargetResponse;
         AssertEqual(ProtocolErrorCode.InvalidSchema, unknownTargetError.Code, "unknown target error code");
@@ -960,13 +1011,13 @@ internal static class Program
 
         ProtocolMessage response = await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-default-no-target", "obs_profile", true, false, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-default-no-target", "obs_profile", false, false, true, ProtectionSetSource.UserAction));
         AssertTrue(response is ProtocolErrorMessage, "unregistered target is rejected");
         var error = (ProtocolErrorMessage)response;
         AssertEqual(ProtocolErrorCode.InvalidSchema, error.Code, "unregistered target error code");
         AssertEqual("req-default-no-target", error.RequestId, "unregistered target request ID preserved");
         AssertTrue(!service.Policy.AudioProtectionEnabled, "rejected request does not enable audio policy");
-        AssertTrue(!service.Policy.VideoProtectionEnabled, "rejected request does not enable video policy");
+        AssertTrue(!service.Policy.CameraProtectionEnabled, "rejected request does not enable video policy");
         AssertEqual(SettingsLoadStatus.Missing, store.Load().Status, "rejected request does not create settings");
         AssertTrue(HasPipeRejectionEvent(logger, SafeLogEvents.PipeRequestTargetNotAllowlisted), "empty allowlist logs target_not_allowlisted");
         AssertEqual(1, CountPipeRejectionEvents(logger), "empty allowlist rejection uses only the target_not_allowlisted event");
@@ -978,11 +1029,11 @@ internal static class Program
         ProtectionAllowlist allowlist = ProtectionAllowlist.Create(
         [
             ProtectionTarget.Create("obs_profile", "obs64.exe", "obs.scene.privacy", MediaChannel.Audio),
-            ProtectionTarget.Create("obs_video", "obs64.exe", "obs.filter.video_privacy", MediaChannel.Video),
+            ProtectionTarget.Create("obs_video", "obs64.exe", "obs.filter.video_privacy", MediaChannel.Camera),
         ]);
         string settingsPath = Path.Combine(workspace.Path, "settings.json");
         var audioProvider = new PipeTestChannelProvider(MediaChannel.Audio, "pipe_audio");
-        var videoProvider = new PipeTestChannelProvider(MediaChannel.Video, "pipe_video");
+        var videoProvider = new PipeTestChannelProvider(MediaChannel.Camera, "pipe_video");
 
         CoordinatedPipeFixture fixture = await CreateCoordinatedPipeServiceAsync(
             settingsPath,
@@ -1001,39 +1052,39 @@ internal static class Program
 
         ProtocolMessage audioAccepted = await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-audio-match", "obs_profile", true, false, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-audio-match", "obs_profile", false, false, true, ProtectionSetSource.UserAction));
         AssertTrue(audioAccepted is ProtectionStatusMessage, "audio target accepts audio-only selection");
-        AssertTrue(fixture.Service.Policy.AudioProtectionEnabled && !fixture.Service.Policy.VideoProtectionEnabled, "audio selection applied independently");
+        AssertTrue(fixture.Service.Policy.AudioProtectionEnabled && !fixture.Service.Policy.CameraProtectionEnabled, "audio selection applied independently");
         AssertEqual(1, audioProvider.ApplyCalls, "audio provider applied");
 
         ProtocolMessage audioMismatch = await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-audio-mismatch", "obs_profile", true, true, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-audio-mismatch", "obs_profile", true, false, true, ProtectionSetSource.UserAction));
         AssertTrue(audioMismatch is ProtocolErrorMessage, "audio target rejects video selection");
         AssertEqual(ProtocolErrorCode.InvalidSchema, ((ProtocolErrorMessage)audioMismatch).Code, "audio target mismatch error code");
-        AssertTrue(fixture.Service.Policy.AudioProtectionEnabled && !fixture.Service.Policy.VideoProtectionEnabled, "mismatch leaves policy unchanged");
+        AssertTrue(fixture.Service.Policy.AudioProtectionEnabled && !fixture.Service.Policy.CameraProtectionEnabled, "mismatch leaves policy unchanged");
         AssertEqual(1, audioProvider.ApplyCalls, "mismatch does not invoke provider");
 
         ProtocolMessage videoMismatch = await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-video-mismatch", "obs_video", true, false, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-video-mismatch", "obs_video", false, false, true, ProtectionSetSource.UserAction));
         AssertTrue(videoMismatch is ProtocolErrorMessage, "video target rejects audio selection");
         AssertEqual(ProtocolErrorCode.InvalidSchema, ((ProtocolErrorMessage)videoMismatch).Code, "video target mismatch error code");
-        AssertTrue(fixture.Service.Policy.AudioProtectionEnabled && !fixture.Service.Policy.VideoProtectionEnabled, "video mismatch leaves policy unchanged");
+        AssertTrue(fixture.Service.Policy.AudioProtectionEnabled && !fixture.Service.Policy.CameraProtectionEnabled, "video mismatch leaves policy unchanged");
         AssertEqual(0, videoProvider.ApplyCalls, "video mismatch does not invoke provider");
         AssertEqual(2, fixture.Logger.Events.Count(entry => entry == "WARN:" + SafeLogEvents.PipeRequestChannelMismatch), "channel mismatches log channel_mismatch");
         AssertTrue(!fixture.Logger.Events.Contains("WARN:" + SafeLogEvents.PipeRequestTargetNotAllowlisted), "registered targets do not log target_not_allowlisted");
 
         ProtocolMessage videoAccepted = await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-video-match", "obs_video", false, true, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-video-match", "obs_video", true, false, false, ProtectionSetSource.UserAction));
         AssertTrue(videoAccepted is ProtectionStatusMessage, "video target accepts video-only selection");
-        AssertTrue(fixture.Service.Policy.AudioProtectionEnabled && fixture.Service.Policy.VideoProtectionEnabled, "video selection preserves audio policy");
+        AssertTrue(fixture.Service.Policy.AudioProtectionEnabled && fixture.Service.Policy.CameraProtectionEnabled, "video selection preserves audio policy");
         AssertEqual(1, videoProvider.ApplyCalls, "video provider applied");
         SettingsLoadResult reloaded = fixture.Store.Load();
         AssertEqual(SettingsLoadStatus.Loaded, reloaded.Status, "accepted selection persisted");
         AssertTrue(reloaded.Settings.AudioProtectionEnabled, "persisted audio selection preserved");
-        AssertTrue(reloaded.Settings.VideoProtectionEnabled, "persisted video selection");
+        AssertTrue(reloaded.Settings.CameraProtectionEnabled, "persisted video selection");
     }
 
     private static async Task HostRuntime_ProtectionSetThroughCoordinatorAndFakeProvider()
@@ -1048,8 +1099,9 @@ internal static class Program
         var store = new SettingsStore(settingsPath);
         AgentSettings seeded = AgentSettings.Create(
             ProtectionMode.Manual,
+            cameraProtectionEnabled: false,
+            screenProtectionEnabled: false,
             audioProtectionEnabled: false,
-            videoProtectionEnabled: false,
             allowlist);
         AssertEqual(SettingsSaveStatus.Saved, store.TrySave(seeded).Status, "seed host allowlist");
         var audioProvider = new PipeTestChannelProvider(MediaChannel.Audio, "host_audio");
@@ -1065,7 +1117,7 @@ internal static class Program
             using NamedPipeClientStream client = await ConnectClientAsync(pipeName);
             ProtocolMessage response = await SendAndReceiveAsync(
                 client,
-                ProtectionSetMessage.Create("req-host-set", "obs_profile", true, false, ProtectionSetSource.UserAction));
+                ProtectionSetMessage.Create("req-host-set", "obs_profile", false, false, true, ProtectionSetSource.UserAction));
 
             AssertTrue(response is ProtectionStatusMessage, "host protection.set returns status");
             var status = (ProtectionStatusMessage)response;
@@ -1111,14 +1163,14 @@ internal static class Program
 
         ProtocolMessage response = await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-auto", "obs_profile", true, false, ProtectionSetSource.AutomaticMode));
+            ProtectionSetMessage.Create("req-auto", "obs_profile", false, false, true, ProtectionSetSource.AutomaticMode));
 
         AssertTrue(response is ProtocolErrorMessage, "automatic_mode rejected");
         AssertEqual(ProtocolErrorCode.InvalidSchema, ((ProtocolErrorMessage)response).Code, "automatic_mode error code");
         AssertEqual(0, audioProvider.ApplyCalls, "automatic_mode does not invoke provider apply");
         AssertEqual(1, audioProvider.QueryCalls, "only startup query occurred");
         AssertTrue(!fixture.Service.Policy.AudioProtectionEnabled, "automatic_mode does not update audio policy");
-        AssertTrue(!fixture.Service.Policy.VideoProtectionEnabled, "automatic_mode does not update video policy");
+        AssertTrue(!fixture.Service.Policy.CameraProtectionEnabled, "automatic_mode does not update video policy");
         AssertTrue(
             HasPipeRejectionEvent(fixture.Logger, SafeLogEvents.PipeRequestSourceNotAllowed),
             "automatic_mode logs source_not_allowed");
@@ -1152,7 +1204,7 @@ internal static class Program
 
         ProtocolMessage response = await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-apply-fail", "obs_profile", true, false, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-apply-fail", "obs_profile", false, false, true, ProtectionSetSource.UserAction));
 
         AssertTrue(response is ProtectionStatusMessage, "apply failure returns status");
         var status = (ProtectionStatusMessage)response;
@@ -1195,7 +1247,7 @@ internal static class Program
 
         ProtocolMessage response = await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-verify-fail", "obs_profile", true, false, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-verify-fail", "obs_profile", false, false, true, ProtectionSetSource.UserAction));
 
         AssertTrue(response is ProtectionStatusMessage, "verify failure returns status");
         var status = (ProtectionStatusMessage)response;
@@ -1252,7 +1304,7 @@ internal static class Program
 
         Task<ProtocolMessage> firstRequest = SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-timeout-1", "obs_profile", true, false, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-timeout-1", "obs_profile", false, false, true, ProtectionSetSource.UserAction));
         await applyStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         ProtocolMessage firstResponse = await firstRequest.WaitAsync(TimeSpan.FromSeconds(5));
 
@@ -1266,7 +1318,7 @@ internal static class Program
 
         ProtocolMessage secondResponse = await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-timeout-2", "obs_profile", true, false, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-timeout-2", "obs_profile", false, false, true, ProtectionSetSource.UserAction));
         AssertTrue(secondResponse is ProtectionStatusMessage, "quarantine returns status");
         var quarantinedStatus = (ProtectionStatusMessage)secondResponse;
         AssertEqual(ProtectionState.Unavailable, quarantinedStatus.Audio, "quarantine remains unavailable");
@@ -1288,7 +1340,7 @@ internal static class Program
         ProtectionAllowlist allowlist = ProtectionAllowlist.Create(
         [
             ProtectionTarget.Create("obs_profile", "obs64.exe", "obs.scene.privacy", MediaChannel.Audio),
-            ProtectionTarget.Create("obs_video", "obs64.exe", "obs.filter.video_privacy", MediaChannel.Video),
+            ProtectionTarget.Create("obs_video", "obs64.exe", "obs.filter.video_privacy", MediaChannel.Camera),
         ]);
         CoordinatedPipeFixture fixture = await CreateCoordinatedPipeServiceAsync(
             Path.Combine(workspace.Path, "settings.json"),
@@ -1310,16 +1362,16 @@ internal static class Program
             await Task.WhenAll(
                 Task.Run(() => SendAndReceiveAsync(
                     audioClient,
-                    ProtectionSetMessage.Create("req-race-audio", "obs_profile", enabled, false, ProtectionSetSource.UserAction))),
+                    ProtectionSetMessage.Create("req-race-audio", "obs_profile", false, false, enabled, ProtectionSetSource.UserAction))),
                 Task.Run(() => SendAndReceiveAsync(
                     videoClient,
-                    ProtectionSetMessage.Create("req-race-video", "obs_video", false, enabled, ProtectionSetSource.UserAction))));
+                    ProtectionSetMessage.Create("req-race-video", "obs_video", enabled, false, false, ProtectionSetSource.UserAction))));
 
             AssertEqual(enabled, fixture.Service.Policy.AudioProtectionEnabled, $"audio selection kept in round {i}");
-            AssertEqual(enabled, fixture.Service.Policy.VideoProtectionEnabled, $"video selection kept in round {i}");
+            AssertEqual(enabled, fixture.Service.Policy.CameraProtectionEnabled, $"video selection kept in round {i}");
             AgentSettings persisted = fixture.Store.Load().Settings;
             AssertEqual(enabled, persisted.AudioProtectionEnabled, $"audio selection persisted in round {i}");
-            AssertEqual(enabled, persisted.VideoProtectionEnabled, $"video selection persisted in round {i}");
+            AssertEqual(enabled, persisted.CameraProtectionEnabled, $"video selection persisted in round {i}");
         }
     }
 
@@ -1375,7 +1427,7 @@ internal static class Program
         {
             ProtocolMessage response = await SendAndReceiveAsync(
                 client,
-                ProtectionSetMessage.Create(requestId, "obs_profile", true, false, ProtectionSetSource.UserAction));
+                ProtectionSetMessage.Create(requestId, "obs_profile", false, false, true, ProtectionSetSource.UserAction));
             AssertTrue(response is ProtectionStatusMessage, $"{requestId} returns status");
             return (ProtectionStatusMessage)response;
         }
@@ -1448,7 +1500,7 @@ internal static class Program
         ProtectionAllowlist allowlist = ProtectionAllowlist.Create(
         [
             ProtectionTarget.Create("obs_profile", "obs64.exe", "obs.scene.privacy", MediaChannel.Audio),
-            ProtectionTarget.Create("obs_video", "obs64.exe", "obs.filter.video_privacy", MediaChannel.Video),
+            ProtectionTarget.Create("obs_video", "obs64.exe", "obs.filter.video_privacy", MediaChannel.Camera),
         ]);
         bool deactivated = false;
         var commands = new List<bool>();
@@ -1466,7 +1518,7 @@ internal static class Program
                     ? observationAfterDeactivation
                     : ProtectionChannelObservation.VerifiedProtected(ProtectionVerificationEvidence.Complete())),
         };
-        var videoProvider = new PipeTestChannelProvider(MediaChannel.Video, "pipe_video");
+        var videoProvider = new PipeTestChannelProvider(MediaChannel.Camera, "pipe_video");
         ConfigureVerifiedAfterApply(videoProvider);
         CoordinatedPipeFixture fixture = await CreateCoordinatedPipeServiceAsync(
             Path.Combine(workspace.Path, "settings.json"),
@@ -1485,29 +1537,29 @@ internal static class Program
 
         var audioOn = (ProtectionStatusMessage)await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-audio-on", "obs_profile", true, false, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-audio-on", "obs_profile", false, false, true, ProtectionSetSource.UserAction));
         AssertEqual(ProtectionState.Protected, audioOn.Audio, "audio protected before deactivation");
         await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-video-on", "obs_video", false, true, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-video-on", "obs_video", true, false, false, ProtectionSetSource.UserAction));
         int queriesBefore = audioProvider.QueryCalls;
 
         var status = (ProtectionStatusMessage)await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-audio-off", "obs_profile", false, false, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-audio-off", "obs_profile", false, false, false, ProtectionSetSource.UserAction));
 
         AssertTrue(commands.SequenceEqual([true, false]), "deactivation command reaches the provider once");
         AssertEqual(queriesBefore + expectedVerifyQueries, audioProvider.QueryCalls, "deactivation verify queries");
         AssertEqual(expectedAudio, status.Audio, "audio state after deactivation");
         AssertTrue(status.Details.Contains(expectedDetail), $"detail {expectedDetail} present");
         AssertEqual(expectedAudio, fixture.Service.Status.Audio.State, "agent status matches the response");
-        AssertEqual(ProtectionState.Protected, status.Video, "other channel state preserved");
+        AssertEqual(ProtectionState.Protected, status.Camera, "other channel state preserved");
         AssertEqual(1, videoProvider.ApplyCalls, "other channel provider not called");
         AssertTrue(!fixture.Service.Policy.AudioProtectionEnabled, "audio policy disabled");
-        AssertTrue(fixture.Service.Policy.VideoProtectionEnabled, "video policy preserved");
+        AssertTrue(fixture.Service.Policy.CameraProtectionEnabled, "video policy preserved");
         SettingsLoadResult reloaded = fixture.Store.Load();
         AssertTrue(!reloaded.Settings.AudioProtectionEnabled, "persisted audio off");
-        AssertTrue(reloaded.Settings.VideoProtectionEnabled, "persisted video on");
+        AssertTrue(reloaded.Settings.CameraProtectionEnabled, "persisted video on");
     }
 
     private static async Task NamedPipeAgentServer_ProtectionSetRejectsUnregisteredAndMismatchBeforeProvider()
@@ -1535,14 +1587,14 @@ internal static class Program
 
         ProtocolMessage unregistered = await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-missing", "missing_target", true, false, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-missing", "missing_target", false, false, true, ProtectionSetSource.UserAction));
         AssertTrue(unregistered is ProtocolErrorMessage, "unregistered target rejected");
         AssertEqual(ProtocolErrorCode.InvalidSchema, ((ProtocolErrorMessage)unregistered).Code, "unregistered error code");
         AssertTrue(HasPipeRejectionEvent(fixture.Logger, SafeLogEvents.PipeRequestTargetNotAllowlisted), "unregistered log");
 
         ProtocolMessage mismatch = await SendAndReceiveAsync(
             client,
-            ProtectionSetMessage.Create("req-mismatch", "obs_profile", true, true, ProtectionSetSource.UserAction));
+            ProtectionSetMessage.Create("req-mismatch", "obs_profile", true, false, true, ProtectionSetSource.UserAction));
         AssertTrue(mismatch is ProtocolErrorMessage, "channel mismatch rejected");
         AssertEqual(ProtocolErrorCode.InvalidSchema, ((ProtocolErrorMessage)mismatch).Code, "mismatch error code");
         AssertTrue(HasPipeRejectionEvent(fixture.Logger, SafeLogEvents.PipeRequestChannelMismatch), "mismatch log");
@@ -1550,7 +1602,7 @@ internal static class Program
         AssertEqual(0, audioProvider.ApplyCalls, "rejected requests never invoke provider apply");
         AssertEqual(1, audioProvider.QueryCalls, "only startup query occurred");
         AssertTrue(!fixture.Service.Policy.AudioProtectionEnabled, "rejected requests do not change audio policy");
-        AssertTrue(!fixture.Service.Policy.VideoProtectionEnabled, "rejected requests do not change video policy");
+        AssertTrue(!fixture.Service.Policy.CameraProtectionEnabled, "rejected requests do not change video policy");
     }
 
     private static async Task NamedPipeAgentServer_RejectsDuplicateAndSupportsConcurrentConnections()
@@ -2173,8 +2225,9 @@ internal static class Program
         var store = new SettingsStore(settingsPath);
         AgentSettings settings = AgentSettings.Create(
             ProtectionMode.Manual,
+            cameraProtectionEnabled: false,
+            screenProtectionEnabled: false,
             audioProtectionEnabled: false,
-            videoProtectionEnabled: false,
             allowlist);
         AssertEqual(SettingsSaveStatus.Saved, store.TrySave(settings).Status, "seed coordinated pipe settings");
 
@@ -2212,8 +2265,9 @@ internal static class Program
         {
             AgentSettings settings = AgentSettings.Create(
                 ProtectionMode.Manual,
+                cameraProtectionEnabled: false,
+                screenProtectionEnabled: false,
                 audioProtectionEnabled: false,
-                videoProtectionEnabled: false,
                 allowlist);
             AssertEqual(SettingsSaveStatus.Saved, store.TrySave(settings).Status, "seed pipe settings");
         }

@@ -42,10 +42,16 @@ internal static class ObsSetupTests
         AssertEqual(0, host.Policy.Policy.Allowlist.Targets.Count, "no target before the user saves");
 
         ObsSaveResult result = await host.Setup.SaveAsync(server.Port, MockObsServer.Password, "Privacy");
-        AssertEqual(new ObsSaveResult(false, false, false), result, "no warnings");
+        AssertTrue(
+            result is
+            {
+                IsCurrentScene: false, HasTransitionOverride: false, StudioModeEnabled: false,
+                ContentProblems.Count: 0, NothingToProtect.Count: 0,
+            },
+            "no warnings");
         AssertEqual("Camera", server.CurrentScene, "saving never switches the scene");
-        AssertTrue(host.Policy.Status.Details.Contains(ObsDetailCodes.PrivacySceneInactive), "status refreshed");
-        AssertTrue(!host.Policy.Policy.VideoProtectionEnabled, "saving does not turn protection on");
+        AssertTrue(host.Policy.Status.Details.Contains("obs_privacy_scene_inactive:camera"), "status refreshed");
+        AssertTrue(!host.Policy.Policy.IsPictureEnabled(), "saving does not turn protection on");
 
         AssertEqual(ProtectionState.Protected, await host.SetVideoAsync(true), "protected without restart");
         AssertEqual("Privacy", server.CurrentScene, "privacy scene");
@@ -55,7 +61,10 @@ internal static class ObsSetupTests
                 && !File.ReadAllText(host.SettingsPath).Contains(MockObsServer.Password, StringComparison.Ordinal),
             "password is in no file");
         SettingsLoadResult reloaded = new SettingsStore(host.SettingsPath).Load();
-        AssertEqual(ObsSetupService.TargetId, reloaded.Settings.Allowlist.Targets.Single().TargetId, "target persisted");
+        AssertEqual(
+            "obs_camera,obs_screen",
+            string.Join(',', reloaded.Settings.Allowlist.Targets.Select(target => target.TargetId).Order()),
+            "targets persisted");
         AssertEqual(0, Directory.GetFiles(host.Root, "*.tmp").Length, "no temporary files left");
     }
 
@@ -69,8 +78,8 @@ internal static class ObsSetupTests
 
         // The stored password is reused when none is typed.
         await host.Setup.SaveAsync(second.Port, null, "Break");
-        AssertTrue(host.Policy.Status.Video.State != ProtectionState.Protected, "old confirmation dropped");
-        AssertEqual(1, host.Policy.Policy.Allowlist.Targets.Count, "target replaced, not duplicated");
+        AssertTrue(host.Policy.Status.PictureState() != ProtectionState.Protected, "old confirmation dropped");
+        AssertEqual(2, host.Policy.Policy.Allowlist.Targets.Count, "targets replaced, not duplicated");
         AssertEqual(ProtectionState.Protected, await host.SetVideoAsync(true), "new scene protected");
         AssertEqual("Break", second.CurrentScene, "new OBS switched");
         AssertEqual("Privacy", first.CurrentScene, "old OBS untouched");
@@ -144,10 +153,10 @@ internal static class ObsSetupTests
         AssertTrue(host.Credentials.Password is null, "password removed");
         AssertTrue(!File.Exists(host.ObsPath), "settings removed");
         AssertEqual(0, host.Policy.Policy.Allowlist.Targets.Count, "target removed");
-        AssertTrue(!host.Policy.Policy.VideoProtectionEnabled, "selection off");
-        AssertEqual(ProtectionState.Unavailable, host.Policy.Status.Video.State, "not shown as protected");
+        AssertTrue(!host.Policy.Policy.IsPictureEnabled(), "selection off");
+        AssertEqual(ProtectionState.Unavailable, host.Policy.Status.PictureState(), "not shown as protected");
         AssertTrue(
-            host.Policy.Status.Details.Contains(UnavailableProtectionStatusProvider.VideoNotConfiguredDetail),
+            host.Policy.Status.Details.Contains(ProtectionProviderDetailCodes.NotConfigured(MediaChannel.Camera)),
             "not configured");
         await host.Setup.RemoveAsync();
     }
@@ -188,37 +197,40 @@ internal static class ObsSetupTests
     private static async Task ViewModel_ListsWhatCanBeExcluded()
     {
         await using var server = new MockObsServer();
-        server.SceneItems["Camera"] = [new ObsSceneItem("Webcam", "dshow_input", false, true, 1)];
+        server.SceneItems["Camera"] =
+            [new ObsSceneItem("Webcam", "dshow_input", false, true, 1), new ObsSceneItem("Display", "monitor_capture", false, true, 2)];
         server.Inputs["Avatar"] = ("game_capture", null);
+        server.Inputs["Display"] = ("monitor_capture", null);
         await using var host = await HostFixture.StartAsync();
         static string Show(IEnumerable<SourceChoice> choices) => string.Join(
             ", ", choices.OrderBy(choice => choice.Name).Select(choice => $"{choice.Name}/{choice.Kind}/{choice.IsProtected}"));
 
         var model = new ObsSettingsViewModel(host.Setup) { PortText = server.Port.ToString(), HideSources = true, MuteMicrophones = true };
-        AssertEqual(0, model.VideoSources.Count + model.AudioSources.Count, "nothing known yet");
+        AssertEqual(0, model.CameraSources.Count + model.ScreenSources.Count + model.AudioSources.Count, "nothing known yet");
         await model.LoadScenesAsync(MockObsServer.Password);
-        AssertEqual("Avatar/게임 캡처/True, Webcam/캠/True", Show(model.VideoSources), "everything is protected by default");
-        AssertEqual("Webcam", model.VideoSources[0].Name, "cameras first");
-        AssertEqual("Mic/마이크/True, Webcam/캠/True", Show(model.AudioSources), "no computer sound");
+        AssertEqual("Webcam/카메라/True", Show(model.CameraSources), "everything is protected by default");
+        AssertEqual("Avatar/게임 캡처/True, Display/화면 캡처/True", Show(model.ScreenSources), "screen");
+        AssertEqual("Mic/마이크/True, Webcam/카메라/True", Show(model.AudioSources), "no computer sound");
 
-        model.VideoSources.Single(choice => choice.Name == "Avatar").IsProtected = false;
+        model.ScreenSources.Single(choice => choice.Name == "Avatar").IsProtected = false;
         model.AudioSources.Single(choice => choice.Name == "Webcam").IsProtected = false;
         await model.SaveAsync(MockObsServer.Password);
         AssertTrue(
             model.Message.StartsWith("저장했습니다.", StringComparison.Ordinal) && !model.Message.Contains(Environment.NewLine),
             "nothing but the result when there is nothing to warn about");
-        AssertEqual("Avatar/게임 캡처/False, Webcam/캠/True", Show(model.VideoSources), "the list shows what was saved");
+        AssertEqual("Avatar/게임 캡처/False, Display/화면 캡처/True", Show(model.ScreenSources), "the list shows what was saved");
 
         // Another scene collection: the choice stays, and what is new is protected.
         server.Inputs.Remove("Avatar", out _);
         server.Inputs["Hand cam"] = ("dshow_input", false);
         var reopened = new ObsSettingsViewModel(host.Setup);
-        AssertEqual("Avatar/막지 않음/False", Show(reopened.VideoSources), "saved exceptions");
+        AssertEqual("Avatar/막지 않음/False", Show(reopened.ScreenSources), "saved exceptions");
         await reopened.LoadScenesAsync("");
-        AssertEqual("Avatar/지금 OBS에 없음/False, Hand cam/캠/True, Webcam/캠/True", Show(reopened.VideoSources), "video");
-        AssertEqual("Hand cam/캠/True, Mic/마이크/True, Webcam/캠/False", Show(reopened.AudioSources), "audio");
+        AssertEqual("Avatar/지금 OBS에 없음/False, Hand cam/카메라/True, Webcam/카메라/True", Show(reopened.CameraSources), "camera");
+        AssertEqual("Avatar/지금 OBS에 없음/False, Display/화면 캡처/True", Show(reopened.ScreenSources), "what is gone may be either");
+        AssertEqual("Hand cam/카메라/True, Mic/마이크/True, Webcam/카메라/False", Show(reopened.AudioSources), "audio");
 
-        foreach (SourceChoice choice in reopened.VideoSources)
+        foreach (SourceChoice choice in reopened.CameraSources.Concat(reopened.ScreenSources))
         {
             choice.IsProtected = false;
         }
@@ -227,13 +239,14 @@ internal static class ObsSetupTests
         AssertTrue(reopened.Message.Contains("하나 이상"), "protection without a source is not saved");
         AssertEqual("Avatar", string.Join(',', host.Setup.LoadSettings()!.KeepVisible), "previous choice kept");
         await reopened.RemoveAsync();
-        AssertEqual(0, reopened.VideoSources.Count + reopened.AudioSources.Count, "removed");
+        AssertEqual(0, reopened.CameraSources.Count + reopened.ScreenSources.Count + reopened.AudioSources.Count, "removed");
     }
 
     private static async Task ViewModel_ShowsTheSavedChoicesWhenOpenedAgain()
     {
         var server = new MockObsServer();
         server.Inputs["Avatar"] = ("game_capture", null);
+        server.Inputs["Display"] = ("monitor_capture", null);
         await using var host = await HostFixture.StartAsync();
         static string Show(IEnumerable<SourceChoice> choices) => string.Join(
             ", ", choices.OrderBy(choice => choice.Name).Select(choice => $"{choice.Name}/{choice.IsProtected}"));
@@ -246,13 +259,14 @@ internal static class ObsSetupTests
         first.HideSources = true;
         first.MuteMicrophones = true;
         await first.SaveAsync(MockObsServer.Password);
-        AssertEqual("Avatar/True, Webcam/True", Show(first.VideoSources), "listed after saving");
-        first.VideoSources.Single(choice => choice.Name == "Avatar").IsProtected = false;
+        AssertEqual("Avatar/True, Display/True", Show(first.ScreenSources), "listed after saving");
+        first.ScreenSources.Single(choice => choice.Name == "Avatar").IsProtected = false;
         await first.SaveAsync("");
 
         var reopened = new ObsSettingsViewModel(host.Setup);
         await reopened.ShowSavedAsync();
-        AssertEqual("Avatar/False, Webcam/True", Show(reopened.VideoSources), "video as saved");
+        AssertEqual("Webcam/True", Show(reopened.CameraSources), "camera as saved");
+        AssertEqual("Avatar/False, Display/True", Show(reopened.ScreenSources), "screen as saved");
         AssertEqual("Mic/True, Webcam/True", Show(reopened.AudioSources), "audio as saved");
         AssertTrue(reopened.Message.Length == 0 && reopened.IsIdle, "nothing to say");
 
@@ -260,7 +274,7 @@ internal static class ObsSetupTests
         var offline = new ObsSettingsViewModel(host.Setup);
         await offline.ShowSavedAsync();
         AssertTrue(offline.Message.EndsWith("저장한 설정은 그대로입니다.", StringComparison.Ordinal), "OBS closed");
-        AssertEqual("Avatar/False", Show(offline.VideoSources), "the exceptions are still known");
+        AssertEqual("Avatar/False", Show(offline.ScreenSources), "the exceptions are still known");
         AssertTrue(offline.EmptyListHint.StartsWith("지금은 모두 막습니다.", StringComparison.Ordinal), "empty audio list explained");
         AssertTrue(offline.IsIdle && offline.CanSave, "usable");
     }
@@ -308,6 +322,14 @@ internal static class ObsSetupTests
                 ((RadioButton)window.FindName("HideSourcesButton")).IsChecked = true;
                 AssertTrue(((ObsSettingsViewModel)window.DataContext).HideSources, "method bound");
                 AssertTrue(!((ComboBox)window.FindName("SceneBox")).IsEnabled, "no scene needed to hide sources");
+                foreach (string box in new[] { "CameraBox", "ScreenBox" })
+                {
+                    AssertTrue(((CheckBox)window.FindName(box)).IsChecked == true, $"{box}: protected by default");
+                    ((CheckBox)window.FindName(box)).IsChecked = false;
+                }
+
+                AssertTrue(
+                    window.DataContext is ObsSettingsViewModel { ProtectCamera: false, ProtectScreen: false }, "choices bound");
                 var password = (PasswordBox)window.FindName("PasswordInput");
                 var mark = (TextBlock)window.FindName("StoredPasswordMark");
                 AssertEqual("", password.Password, "stored password never shown");
@@ -337,7 +359,7 @@ internal static class ObsSetupTests
                     string.Join(", ", positions.Items.Cast<PositionChoice>().Select(choice =>
                         AutomationProperties.GetName(positions.ItemContainerGenerator.ContainerFromItem(choice)))),
                     "nine named parts");
-                foreach (string box in new[] { "AutoVideoBox", "AutoAudioBox" })
+                foreach (string box in new[] { "AutoCameraBox", "AutoScreenBox", "AutoAudioBox" })
                 {
                     AssertTrue(((CheckBox)control.FindName(box)).IsChecked == true, "automatic by default");
                 }
@@ -437,7 +459,14 @@ internal static class ObsSetupTests
         }
 
         public async Task<ProtectionState> SetVideoAsync(bool enabled) =>
-            (await SetAsync(ObsSetupService.TargetId, enabled)).Video.State;
+            (await Task.WhenAll(SetCameraAsync(enabled), SetScreenAsync(enabled)))
+                .FirstOrDefault(state => state != ProtectionState.Protected, ProtectionState.Protected);
+
+        public async Task<ProtectionState> SetCameraAsync(bool enabled) =>
+            (await SetAsync(ObsSetupService.CameraTargetId, enabled)).Camera.State;
+
+        public async Task<ProtectionState> SetScreenAsync(bool enabled) =>
+            (await SetAsync(ObsSetupService.ScreenTargetId, enabled)).Screen.State;
 
         public async Task<ProtectionState> SetAudioAsync(bool enabled) =>
             (await SetAsync(ObsSetupService.AudioTargetId, enabled)).Audio.State;

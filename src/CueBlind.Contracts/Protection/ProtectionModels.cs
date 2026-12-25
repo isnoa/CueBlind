@@ -15,10 +15,12 @@ public enum ProtectionConfirmation
     Confirmed,
 }
 
+/// <summary>What is protected on its own, in the order in which it is shown.</summary>
 public enum MediaChannel
 {
+    Camera,
+    Screen,
     Audio,
-    Video,
 }
 
 public enum PathProtectionStatus
@@ -82,33 +84,54 @@ public sealed record ProtectionObservation
 
 public sealed record ProtectionStatus
 {
-    public ProtectionObservation Audio { get; }
+    public ProtectionObservation Camera { get; }
 
-    public ProtectionObservation Video { get; }
+    public ProtectionObservation Screen { get; }
+
+    public ProtectionObservation Audio { get; }
 
     public ProtectionState Overall { get; }
 
     public IReadOnlyList<string> Details { get; }
 
     private ProtectionStatus(
+        ProtectionObservation camera,
+        ProtectionObservation screen,
         ProtectionObservation audio,
-        ProtectionObservation video,
         ProtectionState overall,
         IReadOnlyList<string> details)
     {
+        Camera = camera;
+        Screen = screen;
         Audio = audio;
-        Video = video;
         Overall = overall;
         Details = details;
     }
 
+    public ProtectionObservation this[MediaChannel channel] => channel switch
+    {
+        MediaChannel.Camera => Camera,
+        MediaChannel.Screen => Screen,
+        MediaChannel.Audio => Audio,
+        _ => throw new ArgumentOutOfRangeException(nameof(channel)),
+    };
+
+    /// <summary>The same unconfirmed state for every channel.</summary>
+    public static ProtectionStatus CreateUnconfirmed(ProtectionState state, string detail)
+    {
+        ProtectionObservation observation = ProtectionObservation.Unconfirmed(state);
+        return Create(observation, observation, observation, [detail]);
+    }
+
     public static ProtectionStatus Create(
+        ProtectionObservation camera,
+        ProtectionObservation screen,
         ProtectionObservation audio,
-        ProtectionObservation video,
         IEnumerable<string>? details = null)
     {
+        ArgumentNullException.ThrowIfNull(camera);
+        ArgumentNullException.ThrowIfNull(screen);
         ArgumentNullException.ThrowIfNull(audio);
-        ArgumentNullException.ThrowIfNull(video);
 
         string[] copiedDetails = details?.ToArray() ?? Array.Empty<string>();
         if (copiedDetails.Length > 32)
@@ -122,38 +145,32 @@ public sealed record ProtectionStatus
         }
 
         return new ProtectionStatus(
+            camera,
+            screen,
             audio,
-            video,
-            Aggregate(audio.State, video.State),
+            Aggregate(camera.State, screen.State, audio.State),
             Array.AsReadOnly(copiedDetails));
     }
 
-    public static ProtectionState Aggregate(ProtectionState audio, ProtectionState video)
+    public static ProtectionState Aggregate(params ReadOnlySpan<ProtectionState> channels)
     {
-        ContractGuard.ValidateDefinedEnum(audio, nameof(audio));
-        ContractGuard.ValidateDefinedEnum(video, nameof(video));
-
-        if (audio == ProtectionState.Protected && video == ProtectionState.Protected)
+        bool allProtected = !channels.IsEmpty;
+        bool anyProtected = false;
+        bool anyUnavailable = false;
+        bool anyAttention = false;
+        foreach (ProtectionState state in channels)
         {
-            return ProtectionState.Protected;
+            ContractGuard.ValidateDefinedEnum(state, nameof(channels));
+            allProtected &= state == ProtectionState.Protected;
+            anyProtected |= state is ProtectionState.Protected or ProtectionState.PartiallyProtected;
+            anyUnavailable |= state == ProtectionState.Unavailable;
+            anyAttention |= state == ProtectionState.AttentionRequired;
         }
 
-        if (audio is ProtectionState.Protected or ProtectionState.PartiallyProtected
-            || video is ProtectionState.Protected or ProtectionState.PartiallyProtected)
-        {
-            return ProtectionState.PartiallyProtected;
-        }
-
-        if (audio == ProtectionState.Unavailable || video == ProtectionState.Unavailable)
-        {
-            return ProtectionState.Unavailable;
-        }
-
-        if (audio == ProtectionState.AttentionRequired || video == ProtectionState.AttentionRequired)
-        {
-            return ProtectionState.AttentionRequired;
-        }
-
-        return ProtectionState.Unknown;
+        return allProtected ? ProtectionState.Protected
+            : anyProtected ? ProtectionState.PartiallyProtected
+            : anyUnavailable ? ProtectionState.Unavailable
+            : anyAttention ? ProtectionState.AttentionRequired
+            : ProtectionState.Unknown;
     }
 }

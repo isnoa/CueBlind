@@ -71,17 +71,17 @@ internal static class ResidentTests
         await using var server = new MockObsServer();
         await using var host = await ObsSetupTests.HostFixture.StartAsync();
         await host.Setup.SaveAsync(server.Port, MockObsServer.Password, "Privacy", muteMicrophones: true);
-        const string AudioOff = ProtectionProviderDetailCodes.AudioDisabledByUser;
-        const string VideoOff = ProtectionProviderDetailCodes.VideoDisabledByUser;
-        AssertEqual($"{AudioOff},{VideoOff}", await AskAsync(), "saved, but never turned on");
+        const string AudioOff = "audio_protection_disabled_by_user";
+        const string PictureOff = "camera_protection_disabled_by_user,screen_protection_disabled_by_user";
+        AssertEqual($"{AudioOff},{PictureOff}", await AskAsync(), "saved, but never turned on");
         await host.RestartAsync();
-        AssertEqual($"{AudioOff},{VideoOff}", await AskAsync(), "started again");
+        AssertEqual($"{AudioOff},{PictureOff}", await AskAsync(), "started again");
 
         AssertEqual(ProtectionState.Protected, await host.SetVideoAsync(true), "video on");
-        AssertEqual($"{ObsDetailCodes.ProgramSceneVerified},{AudioOff}", await AskAsync(), "only the microphone is off");
+        AssertEqual($"{ObsDetailCodes.ProgramSceneVerified}:camera,{ObsDetailCodes.ProgramSceneVerified}:screen,{AudioOff}", await AskAsync(), "only the microphone is off");
         await server.SwitchSceneAsync("Camera");
-        await ControlTests.WaitAsync(() => host.Policy.Status.Video.State == ProtectionState.AttentionRequired, "lost");
-        AssertTrue(!(await AskAsync()).Contains(VideoOff, StringComparison.Ordinal), "a lost protection is never called off");
+        await ControlTests.WaitAsync(() => host.Policy.Status.PictureState() == ProtectionState.AttentionRequired, "lost");
+        AssertTrue(!(await AskAsync()).Contains("camera_protection_disabled_by_user", StringComparison.Ordinal), "a lost protection is never called off");
 
         async Task<string> AskAsync()
         {
@@ -204,29 +204,29 @@ internal static class ResidentTests
             MenuItem[] items = [.. tray.CreateMenu().Items.OfType<MenuItem>()];
             AssertEqual("CueBlind 열기(_O),보호 켜기(_P),CueBlind 종료(_X)", string.Join(',', items.Select(item => item.Header)), "menu");
             items[1].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            await WaitAsync(() => host.Policy.Status.Video.State == ProtectionState.Protected, "protected from the menu");
+            await WaitAsync(() => host.Policy.Status.PictureState() == ProtectionState.Protected, "protected from the menu");
             items = [.. tray.CreateMenu().Items.OfType<MenuItem>()];
             AssertEqual("보호 끄기(_P)", items[1].Header, "the menu follows the status");
             AssertEqual(3, items.Length, "one entry while everything is protected");
 
             await server.SwitchSceneAsync("Camera");
-            await WaitAsync(() => host.Policy.Status.Video.State == ProtectionState.AttentionRequired, "lost");
+            await WaitAsync(() => host.Policy.Status.PictureState() == ProtectionState.AttentionRequired, "lost");
             items = [.. tray.CreateMenu().Items.OfType<MenuItem>()];
             AssertEqual(
                 "CueBlind 열기(_O),보호 켜기(_P),보호 끄기(_F),CueBlind 종료(_X)",
                 string.Join(',', items.Select(item => item.Header)),
                 "both are offered when part of it is lost");
             items[1].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            await WaitAsync(() => host.Policy.Status.Video.State == ProtectionState.Protected, "protected again");
+            await WaitAsync(() => host.Policy.Status.PictureState() == ProtectionState.Protected, "protected again");
             await server.SwitchSceneAsync("Camera");
-            await WaitAsync(() => host.Policy.Status.Video.State == ProtectionState.AttentionRequired, "lost again");
+            await WaitAsync(() => host.Policy.Status.PictureState() == ProtectionState.AttentionRequired, "lost again");
             items = [.. tray.CreateMenu().Items.OfType<MenuItem>()];
             items[2].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            await WaitAsync(() => !host.Policy.Policy.VideoProtectionEnabled, "turned off directly");
+            await WaitAsync(() => !host.Policy.Policy.IsPictureEnabled(), "turned off directly");
             AssertEqual("Camera", server.CurrentScene, "the user's scene");
             items = [.. tray.CreateMenu().Items.OfType<MenuItem>()];
             items[1].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-            await WaitAsync(() => host.Policy.Status.Video.State == ProtectionState.Protected, "on once more");
+            await WaitAsync(() => host.Policy.Status.PictureState() == ProtectionState.Protected, "on once more");
             items = [.. tray.CreateMenu().Items.OfType<MenuItem>()];
             items[1].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             await WaitAsync(() => server.CurrentScene == "Camera" && host.Services.GetRequiredService<ProtectionControl>().TogglesOn, "off");
@@ -249,13 +249,13 @@ internal static class ResidentTests
             .Replace(Environment.NewLine, "|", StringComparison.Ordinal);
         AssertTrue(Text().Contains("OBS 설정", StringComparison.Ordinal), "not set up");
         await host.Setup.SaveAsync(server.Port, MockObsServer.Password, "Privacy", muteMicrophones: true);
-        AssertEqual("CueBlind|영상: 꺼짐|오디오: 꺼짐", Text(), "never turned on");
+        AssertEqual("CueBlind|카메라: 꺼짐|화면: 꺼짐|오디오: 꺼짐", Text(), "never turned on");
         await host.SetVideoAsync(true);
-        AssertEqual("CueBlind|영상: 보호 중 (확인됨)|오디오: 꺼짐", Text(), "one channel");
+        AssertEqual("CueBlind|카메라: 보호 중 (확인됨)|화면: 보호 중 (확인됨)|오디오: 꺼짐", Text(), "one channel");
         server.CurrentScene = "Camera";
-        await host.Services.GetRequiredService<ProtectionProviderCoordinator>().RefreshChannelAsync(MediaChannel.Video);
+        await host.Services.GetRequiredService<ProtectionProviderCoordinator>().RefreshPictureAsync();
         host.Policy.RefreshStatus();
-        AssertEqual("CueBlind|영상: 사용자 확인 필요|오디오: 꺼짐", Text(), "lost");
+        AssertEqual("CueBlind|카메라: 사용자 확인 필요|화면: 사용자 확인 필요|오디오: 꺼짐", Text(), "lost");
 
         // Windows cuts longer texts off, and the three icons must differ without color.
         AssertTrue(Text().Length < 128, "fits");
