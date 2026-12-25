@@ -7,8 +7,8 @@ using CueBlind.Contracts.Protection;
 namespace CueBlind.Agent.UI;
 
 /// <summary>One source or input of OBS in the list of what protection keeps out of the stream.</summary>
-/// <param name="kind">What it is, in the user's words.</param>
-public sealed class SourceChoice(string name, string kind, bool isProtected) : INotifyPropertyChanged
+/// <param name="kind">What it is, in the user's words, or null while only the saved choice is known.</param>
+public sealed class SourceChoice(string name, string? kind, bool isProtected) : INotifyPropertyChanged
 {
     private bool _isProtected = isProtected;
 
@@ -16,7 +16,7 @@ public sealed class SourceChoice(string name, string kind, bool isProtected) : I
 
     public string Name { get; } = name;
 
-    public string Kind { get; } = kind;
+    public string Kind => kind ?? (_isProtected ? "" : "막지 않음");
 
     /// <summary>A source that can show both the camera and the screen is in two lists.</summary>
     public bool IsProtected
@@ -26,6 +26,7 @@ public sealed class SourceChoice(string name, string kind, bool isProtected) : I
         {
             _isProtected = value;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsProtected)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Kind)));
         }
     }
 }
@@ -176,7 +177,7 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
                     await ReadListsAsync(port, "");
                     return "";
                 },
-                failureNote: " 저장한 설정은 그대로입니다.");
+                describeFailure: detail => DescribeFailure(detail) + " 저장한 설정은 그대로입니다.");
     }
 
     public Task SaveAsync(string password)
@@ -239,7 +240,8 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
             }
 
             return string.Join(Environment.NewLine, lines);
-        });
+        },
+        describeFailure: DescribeSaveFailure);
     }
 
     public Task RemoveAsync()
@@ -326,7 +328,7 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
         // Kept, because it can belong to another scene collection.
         foreach (string name in excluded.Except((found ?? []).Select(input => input.Name)))
         {
-            choices.Add(new SourceChoice(name, found is null ? "막지 않음" : "지금 OBS에 없음", isProtected: false));
+            choices.Add(new SourceChoice(name, found is null ? null : "지금 OBS에 없음", isProtected: false));
         }
     }
 
@@ -342,11 +344,20 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
         _ => "기타",
     };
 
+    private static string DescribeFailure(string detail) =>
+        ProtectionStatusPresenter.DescribeObsDetail(detail) ?? "OBS 설정을 처리하지 못했습니다.";
+
+    /// <summary>Without this a reason such as "check that OBS runs" does not tell that nothing was saved.</summary>
+    private static string DescribeSaveFailure(string detail) =>
+        detail is ObsDetailCodes.ProtectionActive or ObsDetailCodes.SettingsSaveFailed
+            ? DescribeFailure(detail) // Says so itself.
+            : "저장하지 못했습니다. " + DescribeFailure(detail);
+
     private async Task RunAsync(
         string progress,
         Func<int, Task<string>> action,
         bool requiresPort = true,
-        string failureNote = "")
+        Func<string, string>? describeFailure = null)
     {
         if (_isBusy)
         {
@@ -373,8 +384,7 @@ public sealed class ObsSettingsViewModel : INotifyPropertyChanged
         }
         catch (ObsSetupException ex)
         {
-            message = (ProtectionStatusPresenter.DescribeObsDetail(ex.Detail) ?? "OBS 설정을 처리하지 못했습니다.")
-                + failureNote;
+            message = (describeFailure ?? DescribeFailure)(ex.Detail);
         }
         finally
         {

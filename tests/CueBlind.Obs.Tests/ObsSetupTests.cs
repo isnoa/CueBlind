@@ -236,7 +236,9 @@ internal static class ObsSetupTests
         }
 
         await reopened.SaveAsync("");
-        AssertTrue(reopened.Message.Contains("하나 이상"), "protection without a source is not saved");
+        AssertTrue(
+            reopened.Message.StartsWith("저장하지 못했습니다.", StringComparison.Ordinal) && reopened.Message.Contains("하나 이상"),
+            "protection without a source is not saved");
         AssertEqual("Avatar", string.Join(',', host.Setup.LoadSettings()!.KeepVisible), "previous choice kept");
         await reopened.RemoveAsync();
         AssertEqual(0, reopened.CameraSources.Count + reopened.ScreenSources.Count + reopened.AudioSources.Count, "removed");
@@ -277,6 +279,19 @@ internal static class ObsSetupTests
         AssertEqual("Avatar/False", Show(offline.ScreenSources), "the exceptions are still known");
         AssertTrue(offline.EmptyListHint.StartsWith("지금은 모두 막습니다.", StringComparison.Ordinal), "empty audio list explained");
         AssertTrue(offline.IsIdle && offline.CanSave, "usable");
+
+        SourceChoice avatar = offline.ScreenSources.Single();
+        var changed = new List<string?>();
+        avatar.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+        AssertEqual("막지 않음", avatar.Kind, "saved as left out");
+        avatar.IsProtected = true;
+        AssertTrue(avatar.Kind.Length == 0 && changed.Contains(nameof(SourceChoice.Kind)), "no longer said once it is checked");
+        await offline.SaveAsync("");
+        AssertEqual(
+            "저장하지 못했습니다. " + ProtectionStatusPresenter.DescribeObsDetail(ObsDetailCodes.NotReachable),
+            offline.Message,
+            "told that nothing was saved");
+        AssertEqual("Avatar", string.Join(',', host.Setup.LoadSettings()!.KeepVisible), "nothing saved without OBS");
     }
 
     private static async Task ViewModel_RejectsInvalidPortWithoutConnecting()
