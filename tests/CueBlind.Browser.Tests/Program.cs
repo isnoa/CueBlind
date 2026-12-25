@@ -329,7 +329,7 @@ internal static class Program
             JsonElement root = firefox.RootElement;
             JsonElement gecko = root.GetProperty("browser_specific_settings").GetProperty("gecko");
             AssertEqual(CallerOriginValidator.AllowedFirefoxAddonId, gecko.GetProperty("id").GetString(), "the NativeHost accepts this add-on");
-            AssertEqual("140.0", gecko.GetProperty("strict_min_version").GetString(), "asks for the consent below");
+            AssertEqual("142.0", gecko.GetProperty("strict_min_version").GetString(), "asks for the consent below");
             AssertEqual(
                 "browsingActivity",
                 gecko.GetProperty("data_collection_permissions").GetProperty("required").EnumerateArray().Single().GetString(),

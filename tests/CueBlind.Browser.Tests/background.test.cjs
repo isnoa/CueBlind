@@ -1566,6 +1566,7 @@ function testRevealedPasswordIsStillAPassword() {
   const window = { innerWidth: 300, innerHeight: 40 };
   window.top = window;
   const context = {
+    chrome: {},
     window, document: fakeRoot(() => [field]), location: new URL("https://a.example/"), performance: { now: () => 0 },
   };
   vm.createContext(context);

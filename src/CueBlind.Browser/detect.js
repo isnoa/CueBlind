@@ -8,9 +8,10 @@ globalThis.cueBlindDetect = (() => {
   // password can be read on the screen. Kept when this script is added to the page again.
   const passwordInputs = globalThis.cueBlindPasswordInputs ??= new WeakSet();
 
-  // Firefox gives content scripts a property instead.
+  // Only Chromium has chrome.dom. Firefox gives content scripts a property of the element instead.
+  const { dom } = chrome;
   const openShadowRoot = (element) =>
-    (chrome.dom ? chrome.dom.openOrClosedShadowRoot(element) : element.openOrClosedShadowRoot);
+    (dom ? dom.openOrClosedShadowRoot(element) : element.openOrClosedShadowRoot);
 
   // Also opens closed shadow roots, which some login and payment components use. This looks at every
   // element, so a large page is scanned less often: it takes about 1% of the time at most.

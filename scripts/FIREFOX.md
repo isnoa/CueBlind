@@ -1,6 +1,6 @@
 # Firefox 확장 프로그램 만들기
 
-Chrome과 같은 코드를 씁니다. 다른 것은 `manifest.json`뿐이고, `build-firefox-extension.ps1`이 Chrome용에서 만들어 냅니다. Firefox 140 이상이 필요합니다.
+Chrome과 같은 코드를 씁니다. 다른 것은 `manifest.json`뿐이고, `build-firefox-extension.ps1`이 Chrome용에서 만들어 냅니다. Firefox 142 이상이 필요합니다.
 
 아래 명령은 모두 이 저장소의 폴더에서 실행합니다. PowerShell을 새로 열었다면 `cd`로 먼저 옮겨 가세요. 관리자 권한은 필요 없습니다. 스크립트를 실행할 수 없다고 나오면 그 창에서 `Set-ExecutionPolicy -Scope Process Bypass`를 한 번 실행합니다.
 
@@ -44,7 +44,20 @@ Chrome과 같은 코드를 씁니다. 다른 것은 `manifest.json`뿐이고, `b
 - 스토어의 설명과 검수자 메모는 [`store/amo-metadata.json`](../store/amo-metadata.json)에 있고, 보낼 때마다 함께 올라갑니다. 확장이 주고받는 정보나 권한이 바뀌면 메모도 고칩니다.
 - **한 버전은 방법과 관계없이 한 번만** 보낼 수 있습니다. 다시 보내려면 `manifest.json`과 `service-worker.js`의 버전을 함께 올립니다.
 - 키 없이 검사만 하려면 `.\scripts\sign-firefox-extension.ps1 -LintOnly`를 씁니다.
-- GitHub에서 하려면 저장소 시크릿 `AMO_API_KEY`, `AMO_API_SECRET`을 넣고 Actions의 **firefox**를 직접 실행합니다. 시크릿이 없으면 보내는 것만 건너뜁니다. 평소의 빌드와 출시에는 필요 없습니다.
+
+### 출시할 때 저절로 보내기
+
+저장소 시크릿에 키를 한 번 넣어 두면, `v<버전>` 태그로 출시할 때마다 스토어에도 저절로 보냅니다. 출시는 이것을 기다리지 않습니다. 시크릿이 없으면 보내는 것만 건너뜁니다.
+
+```powershell
+gh secret set AMO_API_KEY --repo isnoa/CueBlind
+```
+
+```powershell
+gh secret set AMO_API_SECRET --repo isnoa/CueBlind
+```
+
+출시하지 않고 보내려면 Actions의 **firefox**를 직접 실행하고 `listed`를 고릅니다.
 
 ## 심사를 기다려야 하는 출시인가요
 

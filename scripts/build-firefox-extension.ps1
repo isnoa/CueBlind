@@ -29,8 +29,8 @@ $manifest | Add-Member -NotePropertyName 'browser_specific_settings' -NoteProper
     gecko = [ordered]@{
         # The NativeHost and its manifest accept exactly this ID.
         id = 'cueblind@isnoa.github.io'
-        # The first version that shows the user the next entry before the installation.
-        strict_min_version = '140.0'
+        # Firefox shows the user the next entry before the installation since version 140, on Android since 142.
+        strict_min_version = '142.0'
         # Mozilla asks for it, because the address of a login or payment page goes to the CueBlind program on the
         # same computer. It goes nowhere else.
         data_collection_permissions = [ordered]@{ required = @('browsingActivity') }

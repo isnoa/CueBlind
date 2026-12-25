@@ -79,3 +79,13 @@ jobs:
         run: |
           gh release create $env:GITHUB_REF_NAME "artifacts/CueBlind-Setup-$env:VERSION.exe" --verify-tag --title "CueBlind $env:VERSION" --notes-file notes.md --latest
           if ($LASTEXITCODE -ne 0) { throw 'Publishing failed.' }
+
+  # The release is already out, so nobody waits for the store.
+  firefox:
+    needs: release
+    uses: ./.github/workflows/firefox.yml
+    with:
+      send: listed
+    secrets:
+      AMO_API_KEY: ${{ secrets.AMO_API_KEY }}
+      AMO_API_SECRET: ${{ secrets.AMO_API_SECRET }}

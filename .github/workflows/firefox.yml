@@ -1,17 +1,30 @@
-# Builds and checks the Firefox extension, and sends it to Mozilla when asked to. Started by hand only: Mozilla accepts
-# each version once, and the normal build and the releases do not wait for it.
+# Builds and checks the Firefox extension, and sends it to Mozilla. Runs after each release, or by hand. Mozilla accepts
+# each version once. A release does not wait for this, and without the secrets nothing is sent.
 #
 # Secrets (Settings > Secrets and variables > Actions): AMO_API_KEY, AMO_API_SECRET
 name: firefox
 
 on:
+  workflow_call:
+    inputs:
+      send:
+        type: string
+        default: 'no'
+      check_store:
+        type: boolean
+        default: false
+    secrets:
+      AMO_API_KEY:
+        required: false
+      AMO_API_SECRET:
+        required: false
   workflow_dispatch:
     inputs:
       send:
         description: Send this version to Mozilla
         type: choice
-        options: [no, listed, unlisted]
-        default: no
+        options: ['no', listed, unlisted]
+        default: 'no'
       check_store:
         description: Fail unless the store has the extension that this source needs
         type: boolean
